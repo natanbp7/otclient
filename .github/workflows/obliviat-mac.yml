@@ -38,37 +38,36 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Restaurar o motor ja compilado
+        id: motor
+        uses: actions/cache/restore@v4
+        with:
+          path: build-macos-release/bin/OTClient.app
+          key: obliviat-motor-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json') }}
+
       - name: Get vcpkg commit ID
+        if: steps.motor.outputs.cache-hit != 'true'
         id: vcpkg-step
         run: |
           vcpkgCommitId=$(grep '.builtin-baseline' vcpkg.json | awk -F: '{print $2}' | tr -d '," ')
           echo "vcpkgGitCommitId=$vcpkgCommitId" >> $GITHUB_OUTPUT
 
       - name: Compute vcpkg.json hash
+        if: steps.motor.outputs.cache-hit != 'true'
         id: hash
         run: |
           hash=$(shasum -a 256 vcpkg.json | awk '{print toupper($1)}')
           echo "hash=$hash" >> $GITHUB_OUTPUT
 
-      - name: Cache vcpkg binary artifacts
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cache/vcpkg/archives
-            ${{ github.workspace }}/vcpkg/downloads
-            ${{ github.workspace }}/vcpkg/installed
-            ${{ github.workspace }}/vcpkg/buildtrees
-          key: obliviat-vcpkg-macos-15-${{ steps.hash.outputs.hash }}
-          restore-keys: |
-            obliviat-vcpkg-macos-15-
-
       - name: Setup Python
+        if: steps.motor.outputs.cache-hit != 'true'
         id: python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
       - name: Setup vcpkg
+        if: steps.motor.outputs.cache-hit != 'true'
         uses: lukka/run-vcpkg@a400452f634fe49e9f18d388aeb1809dcc642136
         env:
           VCPKG_PYTHON3: ${{ steps.python.outputs.python-path }}
@@ -77,9 +76,11 @@ jobs:
           vcpkgJsonGlob: 'vcpkg.json'
 
       - name: Install CMake and Ninja
+        if: steps.motor.outputs.cache-hit != 'true'
         uses: lukka/get-cmake@v3.31.6
 
       - name: Configure and Build
+        if: steps.motor.outputs.cache-hit != 'true'
         env:
           VCPKG_TARGET_TRIPLET: arm64-osx
         run: |
@@ -95,6 +96,13 @@ jobs:
             -DTOGGLE_BOT_PROTECTION=OFF
           cmake --build "${BUILD_DIR}" --target otclient
           ls -la "${BUILD_DIR}/bin/OTClient.app/Contents/MacOS"
+
+      - name: Guardar o motor compilado
+        if: steps.motor.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build-macos-release/bin/OTClient.app
+          key: obliviat-motor-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json') }}
 
       - name: Montar Obliviat.app
         run: |
@@ -114,15 +122,29 @@ jobs:
           R=Obliviat.app/Contents/Resources
           P=Obliviat.app/Contents/Info.plist
 
-          # o binario procura o init.lua ao lado dele (discoverWorkDir, main.cpp)
-          cp cliente/init.lua cliente/meta.lua cliente/otclientrc.lua cliente/cacert.pem "$M/"
-          cp -R cliente/data cliente/modules cliente/mods "$M/"
+          # O conteudo NAO pode ir em Contents/MacOS: o codesign trata tudo ali
+          # como codigo e recusa o bundle (1a tentativa, 30/11: "In subcomponent:
+          # .../MacOS/modules/.project"). Vai embalado em Resources/cliente, e o
+          # lancador (obliviat/abrir.c) o copia para ~/Library/Application
+          # Support/Obliviat/cliente e abre o OTClient de la.
+          mkdir -p "$R/cliente"
+          cp cliente/init.lua cliente/meta.lua cliente/otclientrc.lua cliente/cacert.pem "$R/cliente/"
+          cp -R cliente/data cliente/modules cliente/mods "$R/cliente/"
+          echo "${GITHUB_SHA} $(shasum -a 256 cliente.zip | cut -c1-16)" > "$R/cliente/.obliviat-versao"
+          cat "$R/cliente/.obliviat-versao"
+          clang -O2 -Wall -arch arm64 -mmacosx-version-min=11.0 \
+            -o "$M/Obliviat" obliviat/abrir.c
+          ls -la "$M"
 
-          # nome e icone do Obliviat; o executavel continua se chamando OTClient
+          # nome, icone e executavel do Obliviat. O CFBundleExecutable do
+          # upstream sai VAZIO (o Info.plist.in usa uma variavel que o CMake nao
+          # define), e sem ele o Finder nao abre o app.
           pl() {
             /usr/libexec/PlistBuddy -c "Delete :$1" "$P" 2>/dev/null || true
             /usr/libexec/PlistBuddy -c "Add :$1 string $2" "$P"
           }
+          pl CFBundleExecutable Obliviat
+          pl LSMinimumSystemVersion 11.0
           pl CFBundleName Obliviat
           pl CFBundleDisplayName Obliviat
           pl CFBundleIdentifier br.com.obliviat.cliente
@@ -150,7 +172,8 @@ jobs:
         continue-on-error: true
         run: |
           mkdir -p sonda
-          ./Obliviat.app/Contents/MacOS/OTClient > sonda/stdout.log 2>&1 &
+          # pelo lancador, como o Finder abriria
+          ./Obliviat.app/Contents/MacOS/Obliviat > sonda/stdout.log 2>&1 &
           PID=$!
           sleep 45
           screencapture -x sonda/tela.png || echo "screencapture falhou"
@@ -160,12 +183,14 @@ jobs:
             sleep 3
             kill -9 $PID 2>/dev/null || true
           else
-            wait $PID; echo "MORREU antes de 45 s, codigo $?" | tee sonda/estado.txt
+            codigo=0
+            wait $PID || codigo=$?
+            echo "MORREU antes de 45 s, codigo $codigo" | tee sonda/estado.txt
           fi
-          find "$HOME/Library/Application Support" "$HOME/.otclient" -maxdepth 4 -name '*.log' -mmin -10 2>/dev/null \
-            -exec cp {} sonda/ \; || true
+          ls -la "$HOME/Library/Application Support/Obliviat/cliente" || true
+          find "$HOME" -maxdepth 2 -name '*.log' -mmin -10 2>/dev/null -exec cp {} sonda/ \; || true
           ls -la sonda
-          tail -60 sonda/stdout.log || true
+          tail -80 sonda/stdout.log || true
 
       - name: Upload Obliviat-mac.zip
         uses: actions/upload-artifact@v4
