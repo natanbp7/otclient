@@ -1,0 +1,187 @@
+name: Obliviat macOS
+
+# Monta o Obliviat.app para Mac (Apple Silicon). O motor e o OTClient deste
+# branch, fixado no commit 99d43bd65 -- o mesmo que gerou o Obliviat.exe de
+# producao, porque os modulos Lua do Obliviat foram escritos contra ele. O
+# conteudo (data, modules, mods, init.lua...) vem do zip publico de download,
+# o mesmo que o site e o launcher entregam no Windows.
+#
+# Os passos de build sao os do .github/workflows/reusable-build-macos.yml do
+# upstream neste commit; o que e do Obliviat e da montagem em diante.
+
+on:
+  push:
+    branches: [obliviat-mac]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: obliviat-mac-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BUILD_DIR: build-macos-release
+  CMAKE_BUILD_PARALLEL_LEVEL: 3
+  CLIENTE_ZIP: https://obliviat.com.br/downloads/Obliviat-OTC-4.1.zip
+
+jobs:
+  build:
+    name: Obliviat.app (arm64)
+    runs-on: macos-15
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Get vcpkg commit ID
+        id: vcpkg-step
+        run: |
+          vcpkgCommitId=$(grep '.builtin-baseline' vcpkg.json | awk -F: '{print $2}' | tr -d '," ')
+          echo "vcpkgGitCommitId=$vcpkgCommitId" >> $GITHUB_OUTPUT
+
+      - name: Compute vcpkg.json hash
+        id: hash
+        run: |
+          hash=$(shasum -a 256 vcpkg.json | awk '{print toupper($1)}')
+          echo "hash=$hash" >> $GITHUB_OUTPUT
+
+      - name: Cache vcpkg binary artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/vcpkg/archives
+            ${{ github.workspace }}/vcpkg/downloads
+            ${{ github.workspace }}/vcpkg/installed
+            ${{ github.workspace }}/vcpkg/buildtrees
+          key: obliviat-vcpkg-macos-15-${{ steps.hash.outputs.hash }}
+          restore-keys: |
+            obliviat-vcpkg-macos-15-
+
+      - name: Setup Python
+        id: python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@a400452f634fe49e9f18d388aeb1809dcc642136
+        env:
+          VCPKG_PYTHON3: ${{ steps.python.outputs.python-path }}
+        with:
+          vcpkgGitCommitId: ${{ steps.vcpkg-step.outputs.vcpkgGitCommitId }}
+          vcpkgJsonGlob: 'vcpkg.json'
+
+      - name: Install CMake and Ninja
+        uses: lukka/get-cmake@v3.31.6
+
+      - name: Configure and Build
+        env:
+          VCPKG_TARGET_TRIPLET: arm64-osx
+        run: |
+          cmake -G Ninja -S . -B "${BUILD_DIR}" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake \
+            -DVCPKG_TARGET_TRIPLET="${VCPKG_TARGET_TRIPLET}" \
+            -DTOGGLE_BIN_FOLDER=ON \
+            -DOPTIONS_ENABLE_IPO=OFF \
+            -DOTCLIENT_BUILD_TESTS=OFF \
+            -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG" \
+            -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG" \
+            -DTOGGLE_BOT_PROTECTION=OFF
+          cmake --build "${BUILD_DIR}" --target otclient
+          ls -la "${BUILD_DIR}/bin/OTClient.app/Contents/MacOS"
+
+      - name: Montar Obliviat.app
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 -o cliente.zip "$CLIENTE_ZIP"
+          shasum -a 256 cliente.zip
+          mkdir cliente
+          unzip -q cliente.zip -d cliente
+          test -f cliente/init.lua
+          test -d cliente/data/things
+          test -d cliente/modules
+          test -d cliente/mods
+
+          rm -rf Obliviat.app
+          cp -R "${BUILD_DIR}/bin/OTClient.app" Obliviat.app
+          M=Obliviat.app/Contents/MacOS
+          R=Obliviat.app/Contents/Resources
+          P=Obliviat.app/Contents/Info.plist
+
+          # o binario procura o init.lua ao lado dele (discoverWorkDir, main.cpp)
+          cp cliente/init.lua cliente/meta.lua cliente/otclientrc.lua cliente/cacert.pem "$M/"
+          cp -R cliente/data cliente/modules cliente/mods "$M/"
+
+          # nome e icone do Obliviat; o executavel continua se chamando OTClient
+          pl() {
+            /usr/libexec/PlistBuddy -c "Delete :$1" "$P" 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c "Add :$1 string $2" "$P"
+          }
+          pl CFBundleName Obliviat
+          pl CFBundleDisplayName Obliviat
+          pl CFBundleIdentifier br.com.obliviat.cliente
+          mkdir -p obliviat.iconset
+          for s in 16 32 128 256 512; do
+            sips -z $s $s obliviat/icon.png --out obliviat.iconset/icon_${s}x${s}.png > /dev/null
+          done
+          for s in 16 32 128 256; do
+            d=$((s * 2))
+            sips -z $d $d obliviat/icon.png --out obliviat.iconset/icon_${s}x${s}@2x.png > /dev/null
+          done
+          iconutil -c icns obliviat.iconset -o "$R/OTClient.icns"
+          plutil -p "$P"
+
+          # copiar conteudo invalida a assinatura do CI: limpar e assinar DEPOIS
+          xattr -cr Obliviat.app
+          codesign --force --deep --sign - Obliviat.app
+          codesign --verify --deep --strict --verbose=2 Obliviat.app
+          du -sh Obliviat.app
+          ditto -c -k --keepParent Obliviat.app Obliviat-mac.zip
+          ls -la Obliviat-mac.zip
+          shasum -a 256 Obliviat-mac.zip | tee Obliviat-mac.zip.sha256
+
+      - name: Primeira abertura (45 s, so para ver se sobe)
+        continue-on-error: true
+        run: |
+          mkdir -p sonda
+          ./Obliviat.app/Contents/MacOS/OTClient > sonda/stdout.log 2>&1 &
+          PID=$!
+          sleep 45
+          screencapture -x sonda/tela.png || echo "screencapture falhou"
+          if kill -0 $PID 2>/dev/null; then
+            echo "VIVO depois de 45 s" | tee sonda/estado.txt
+            kill $PID || true
+            sleep 3
+            kill -9 $PID 2>/dev/null || true
+          else
+            wait $PID; echo "MORREU antes de 45 s, codigo $?" | tee sonda/estado.txt
+          fi
+          find "$HOME/Library/Application Support" "$HOME/.otclient" -maxdepth 4 -name '*.log' -mmin -10 2>/dev/null \
+            -exec cp {} sonda/ \; || true
+          ls -la sonda
+          tail -60 sonda/stdout.log || true
+
+      - name: Upload Obliviat-mac.zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: Obliviat-mac
+          path: |
+            Obliviat-mac.zip
+            Obliviat-mac.zip.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload sonda
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sonda-primeira-abertura
+          path: sonda/
+          if-no-files-found: ignore
+          retention-days: 14
