@@ -13,3 +13,6 @@ Build do cliente do Obliviat para macOS (Apple Silicon).
   `src/`, `cmake/` ou o `vcpkg.json` mudam. Os outros workflows do upstream foram tirados
   daqui para que nenhum deles rode neste fork;
 - o app sai assinado só ad-hoc: na primeira abertura o macOS pede liberação manual.
+- cada build também publica o motor sozinho (`OTClient.app`, sem conteúdo) na release
+  `motor-mac`, de onde o Obliviat Launcher para Mac o tira para levar dentro dele. A
+  release não expira, ao contrário do artifact (14 dias) e do cache (7 dias sem uso).

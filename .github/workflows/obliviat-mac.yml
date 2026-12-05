@@ -15,7 +15,8 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  # write: o passo "Publicar o motor" sobe o OTClient.app na release motor-mac
+  contents: write
 
 concurrency:
   group: obliviat-mac-${{ github.ref }}
@@ -103,6 +104,23 @@ jobs:
         with:
           path: build-macos-release/bin/OTClient.app
           key: obliviat-motor-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json') }}
+
+      # O Obliviat Launcher para Mac (repo do launcher, .github/workflows/mac.yml)
+      # leva o motor dentro dele e o baixa DAQUI: uma release fixa, que nao expira
+      # como o artifact (14 dias) nem como o cache (7 dias sem uso). O motor sai
+      # como o build o deixa; o launcher poe nome, icone e assinatura.
+      - name: Publicar o motor (release motor-mac)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ditto -c -k --keepParent "${BUILD_DIR}/bin/OTClient.app" OTClient-mac-arm64.zip
+          shasum -a 256 OTClient-mac-arm64.zip | tee OTClient-mac-arm64.zip.sha256
+          echo "${GITHUB_SHA}" > OTClient-mac-arm64.commit
+          if ! gh release view motor-mac --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create motor-mac --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA"               --title "Motor do OTClient para Mac (arm64)"               --notes "OTClient.app do commit 99d43bd65 compilado para Apple Silicon. Quem usa e o Obliviat Launcher para Mac; os arquivos sao trocados a cada build do branch obliviat-mac."
+          fi
+          gh release upload motor-mac --repo "$GITHUB_REPOSITORY" --clobber             OTClient-mac-arm64.zip OTClient-mac-arm64.zip.sha256 OTClient-mac-arm64.commit
 
       - name: Montar Obliviat.app
         run: |
