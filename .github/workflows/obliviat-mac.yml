@@ -292,61 +292,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # A prova do alvo de versao: o app aberto num macOS MAIS ANTIGO que o 15. O
-  # runner nao tem OpenGL acelerado, entao o motor cai logo depois de subir --
-  # e isso basta: o que se prova aqui e que o dyld aceita o binario. Com o alvo
-  # errado ele nem carrega ("built for macOS 15.0 which is newer than running OS").
-  sonda-macos14:
-    name: Abre no macOS 14
-    needs: build
-    runs-on: macos-14
-    timeout-minutes: 15
-
-    steps:
-      - name: Baixar o app do build
-        uses: actions/download-artifact@v4
-        with:
-          name: Obliviat-mac
-
-      - name: Abrir no macOS 14 (45 s)
-        run: |
-          set -uo pipefail
-          sw_vers
-          ditto -x -k Obliviat-mac.zip .
-          xattr -cr Obliviat.app
-          otool -l Obliviat.app/Contents/MacOS/OTClient | grep -A4 LC_BUILD_VERSION
-          mkdir -p sonda
-          ./Obliviat.app/Contents/MacOS/Obliviat > sonda/stdout.log 2>&1 &
-          PID=$!
-          sleep 45
-          if kill -0 $PID 2>/dev/null; then
-            echo "VIVO depois de 45 s" | tee sonda/estado.txt
-            kill $PID || true
-            sleep 3
-            kill -9 $PID 2>/dev/null || true
-          else
-            codigo=0
-            wait $PID || codigo=$?
-            echo "MORREU antes de 45 s, codigo $codigo" | tee sonda/estado.txt
-          fi
-          find "$HOME/Library/Application Support/Obliviat" -maxdepth 2 -name '*.log' -exec cp {} sonda/ \; 2>/dev/null || true
-          tail -60 sonda/stdout.log || true
-          if grep -rqiE 'dyld|built for macOS|newer than running|Symbol not found|Library not loaded' sonda/; then
-            echo "DYLD_RECUSOU"
-            exit 1
-          fi
-          if grep -rqs 'OpenGL' sonda/ || grep -qs 'VIVO' sonda/estado.txt; then
-            echo "MOTOR_RODOU_NO_MACOS_14"
-          else
-            echo "SEM_PROVA"
-            exit 1
-          fi
-
-      - name: Upload sonda
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: sonda-macos14
-          path: sonda/
-          if-no-files-found: ignore
-          retention-days: 14
+# Nao ha job num macOS mais antigo que o 15: o GitHub aposentou os runners do
+# macOS 14 ("The configuration 'macos-14-arm64-us-default' is not supported",
+# 2026-12-06) e o do 13 antes dele. A prova do alvo de versao e o minos de cada
+# Mach-O, conferido acima, mais o compilador -- que recusa usar recurso mais
+# novo que o alvo (foi assim que o to_chars do std::format apareceu no 13.0).
