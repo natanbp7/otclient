@@ -27,10 +27,16 @@ env:
   CMAKE_BUILD_PARALLEL_LEVEL: 3
   CLIENTE_ZIP: https://obliviat.com.br/downloads/Obliviat-OTC-4.1.zip
   # O alvo de versao do macOS (2026-12-06). Sem ele tudo saia para o macOS do
-  # runner (15) e o jogo nao subia num Mac com 13 ou 14. O 13 e o piso do
-  # launcher (Electron 44). O vcpkg le o mesmo numero do triplet
-  # obliviat/triplets/arm64-osx-13.cmake -- mudar um exige mudar o outro.
-  MACOSX_DEPLOYMENT_TARGET: '13.0'
+  # runner (15) e o jogo nao subia num Mac com 13 ou 14.
+  #
+  # 13.3, e nao 13.0: o std::format do jogo (protocolgameparse.cpp,
+  # paperdollmanager.cpp) instancia o to_chars de ponto flutuante, que a libc++
+  # da Apple so tem a partir do macOS 13.3 -- o build com 13.0 parou ali
+  # ("'to_chars' is unavailable"). As bibliotecas do vcpkg saem para 13.0
+  # (obliviat/triplets/arm64-osx-13.cmake), que e mais baixo e nao atrapalha.
+  # NAO mexer no triplet a toa: o conteudo dele entra no hash do vcpkg, e
+  # qualquer byte mudado recompila as bibliotecas inteiras (~20 min).
+  MACOSX_DEPLOYMENT_TARGET: '13.3'
 
 jobs:
   build:
@@ -49,7 +55,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: build-macos-release/bin/OTClient.app
-          key: obliviat-motor-macos13-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', 'obliviat/triplets/**') }}
+          key: obliviat-motor-macos${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', 'obliviat/triplets/**') }}
 
       - name: Get vcpkg commit ID
         if: steps.motor.outputs.cache-hit != 'true'
@@ -85,12 +91,25 @@ jobs:
         if: steps.motor.outputs.cache-hit != 'true'
         uses: lukka/get-cmake@v3.31.6
 
+      # O cache binario do vcpkg em pasta, guardado pelo actions/cache. O que o
+      # run-vcpkg liga (x-gha) foi removido do vcpkg: sem isto, cada tentativa
+      # recompilava abseil, protobuf e companhia do zero (~20 min).
+      - name: Restaurar as bibliotecas do vcpkg
+        if: steps.motor.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: vcpkg-bin
+          key: obliviat-vcpkg-bin-${{ hashFiles('vcpkg.json', 'obliviat/triplets/**') }}-${{ github.run_id }}
+          restore-keys: obliviat-vcpkg-bin-${{ hashFiles('vcpkg.json', 'obliviat/triplets/**') }}-
+
       - name: Configure and Build
         if: steps.motor.outputs.cache-hit != 'true'
         env:
           VCPKG_TARGET_TRIPLET: arm64-osx-13
         run: |
           set -o pipefail
+          mkdir -p "${GITHUB_WORKSPACE}/vcpkg-bin"
+          export VCPKG_BINARY_SOURCES="clear;files,${GITHUB_WORKSPACE}/vcpkg-bin,readwrite"
           cmake -G Ninja -S . -B "${BUILD_DIR}" \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake \
@@ -105,6 +124,15 @@ jobs:
             -DTOGGLE_BOT_PROTECTION=OFF
           cmake --build "${BUILD_DIR}" --target otclient 2>&1 | tee build.log
           ls -la "${BUILD_DIR}/bin/OTClient.app/Contents/MacOS"
+
+      # Mesmo se o build falhar: as bibliotecas que ficaram prontas valem para a
+      # proxima tentativa.
+      - name: Guardar as bibliotecas do vcpkg
+        if: always() && steps.motor.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: vcpkg-bin
+          key: obliviat-vcpkg-bin-${{ hashFiles('vcpkg.json', 'obliviat/triplets/**') }}-${{ github.run_id }}
 
       # Roda tambem com o motor vindo do cache: o que importa e o binario.
       # Todo Mach-O do app com minos igual ao alvo, e nenhum objeto mais novo que
@@ -138,7 +166,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: build-macos-release/bin/OTClient.app
-          key: obliviat-motor-macos13-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', 'obliviat/triplets/**') }}
+          key: obliviat-motor-macos${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', 'obliviat/triplets/**') }}
 
       # O Obliviat Launcher para Mac (repo do launcher, .github/workflows/mac.yml)
       # leva o motor dentro dele e o baixa DAQUI: uma release fixa, que nao expira
