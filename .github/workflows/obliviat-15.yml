@@ -389,6 +389,8 @@ jobs:
         shell: bash
     env:
       GLIBC_MAXIMA: '2.28'
+      # sobe quando as flags de link deste job mudam: o motor em cache e por fonte
+      LIGACAO: '2'
 
     steps:
       - name: Ferramentas e bibliotecas do sistema
@@ -425,7 +427,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: build/linux-release/bin/otclient
-          key: obliviat15-motor-linux-glibc228-r${{ env.RECEITA }}-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**') }}
+          key: obliviat15-motor-linux-glibc228-r${{ env.RECEITA }}-l${{ env.LIGACAO }}-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**') }}
 
       - name: Restaurar as bibliotecas do vcpkg
         if: steps.motor.outputs.cache-hit != 'true'
@@ -454,6 +456,11 @@ jobs:
       # segue existindo vazia, entao o binario abre nas duas). Vai pelo
       # CMAKE_CXX_STANDARD_LIBRARIES porque ele entra no FIM da linha do link, e
       # com --as-needed biblioteca antes dos objetos e descartada.
+      # --as-needed no COMECO da linha: o projeto so o liga depois de listar
+      # libGLU, libSM, libICE e libXext, e o GCC da Red Hat (ao contrario do do
+      # Ubuntu) nao o traz ligado de fabrica. Sem isto o binario pedia as quatro
+      # sem usar nenhuma, e a libGLU.so.1 nao vem instalada em quase nenhuma
+      # distro: o jogo nao abria (as tres sondas reprovaram com "not found").
       - name: Configure and Build
         if: steps.motor.outputs.cache-hit != 'true'
         run: |
@@ -469,6 +476,7 @@ jobs:
             -DOPTIONS_ENABLE_CCACHE=OFF \
             -DOTCLIENT_BUILD_TESTS=OFF \
             -DOpenGL_GL_PREFERENCE=LEGACY \
+            -DCMAKE_EXE_LINKER_FLAGS=-Wl,--as-needed \
             -DCMAKE_CXX_STANDARD_LIBRARIES=-lanl
           cmake --build --preset linux-release --target otclient 2>&1 | tee build.log
           ls -la build/linux-release/bin
@@ -514,7 +522,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: build/linux-release/bin/otclient
-          key: obliviat15-motor-linux-glibc228-r${{ env.RECEITA }}-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**') }}
+          key: obliviat15-motor-linux-glibc228-r${{ env.RECEITA }}-l${{ env.LIGACAO }}-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**') }}
 
       # O binario vai sem os simbolos de depuracao (centenas de MB); eles ficam
       # ao lado, num arquivo proprio, para ler um crash.
@@ -771,7 +779,7 @@ jobs:
   # ---------------------------------------------------------------------------
   linux-publicar:
     name: Publicar o motor de Linux
-    needs: [linux, linux-ubuntu]
+    needs: [linux, linux-ubuntu, linux-sonda]
     if: ${{ always() && (needs.linux.result == 'success' || needs.linux-ubuntu.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -782,10 +790,12 @@ jobs:
         env:
           PORTAVEL: ${{ needs.linux.result }}
           UBUNTU: ${{ needs.linux-ubuntu.result }}
+          SONDA: ${{ needs.linux-sonda.result }}
         run: |
           set -euo pipefail
-          echo "portavel=$PORTAVEL ubuntu=$UBUNTU pedido=$LINUX_PUBLICA"
-          if [ "$LINUX_PUBLICA" = "portavel" ] && [ "$PORTAVEL" = "success" ]; then
+          echo "portavel=$PORTAVEL sonda=$SONDA ubuntu=$UBUNTU pedido=$LINUX_PUBLICA"
+          # o portavel so vai para a release se abriu nas tres distros da sonda
+          if [ "$LINUX_PUBLICA" = "portavel" ] && [ "$PORTAVEL" = "success" ] && [ "$SONDA" = "success" ]; then
             echo "nome=motor-15-linux-portavel" >> "$GITHUB_OUTPUT"
             echo "nota=glibc 2.28 ou mais nova" >> "$GITHUB_OUTPUT"
           elif [ "$LINUX_PUBLICA" = "ubuntu" ] && [ "$UBUNTU" = "success" ]; then
