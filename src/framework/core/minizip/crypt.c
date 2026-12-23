@@ -36,6 +36,16 @@
 #  include <sys/stat.h>
 #  include <fcntl.h>
 #  include <unistd.h>
+#  include <errno.h>
+/* Obliviat: a glibc so ganhou o arc4random_buf na 2.36, e o motor de Linux e
+   compilado contra a 2.28 para abrir em distribuicao antiga. Os dois #if vao
+   aninhados: fora da glibc (macOS) o __GLIBC_PREREQ nem existe, e uma
+   expressao so com && seria erro de preprocessador. */
+#  if defined(__GLIBC__)
+#    if !__GLIBC_PREREQ(2, 36)
+#      define OBLIVIAT_SEM_ARC4RANDOM 1
+#    endif
+#  endif
 #endif
 
 #include "zlib.h"
@@ -110,6 +120,25 @@ int cryptrand(unsigned char *buf, unsigned int len)
     }
 
     return rlen;
+#elif defined(OBLIVIAT_SEM_ARC4RANDOM)
+    unsigned int lidos = 0;
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (fd >= 0)
+    {
+        while (lidos < len)
+        {
+            ssize_t n = read(fd, buf + lidos, len - lidos);
+            if (n < 0 && errno == EINTR)
+                continue;
+            if (n <= 0)
+                break;
+            lidos += (unsigned int)n;
+        }
+        close(fd);
+    }
+    for (; lidos < len; ++lidos)
+        buf[lidos] = (unsigned char)(rand() >> 7);
+    return len;
 #else
     arc4random_buf(buf, len);
     return len;

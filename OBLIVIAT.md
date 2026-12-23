@@ -16,6 +16,12 @@ para Windows x64, macOS arm64 e Linux x64.
 - o motor compilado fica em cache e só se recompila quando `src/`, `cmake/`,
   `overlay-ports/`, o `vcpkg.json` ou os presets mudam. As bibliotecas do vcpkg ficam
   numa pasta guardada pelo `actions/cache`, salva mesmo quando o build falha.
+- **as três releases foram criadas à mão, uma vez** (`gh release create` com o login de
+  quem é dono do fork). O token do workflow envia arquivo para uma release que já
+  existe, mas não consegue CRIAR a release daqui: a tag nasceria num commit cujos
+  workflows diferem dos do branch padrão, e o GitHub responde `403 Resource not
+  accessible by integration`. Release apagada tem de ser recriada à mão antes do
+  próximo build.
 
 ## O que muda em relação à tag 4.2
 
@@ -24,6 +30,7 @@ para Windows x64, macOS arm64 e Linux x64.
 | `src/CMakeLists.txt` | no Windows, o build `RelWithDebInfo` (o do preset `windows-release`) sai com subsistema de janela, sem console |
 | `cmake/icon/otcicon.ico` | o ícone do executável de Windows |
 | `obliviat/triplets/arm64-osx-13.cmake` | as bibliotecas do vcpkg com alvo macOS 13 (o jogo sai com alvo 13.3) |
+| `src/framework/core/minizip/crypt.c` | na glibc anterior à 2.36 (a do build de Linux é a 2.28) não existe `arc4random_buf`: ali o sorteio lê o `/dev/urandom`. Windows, macOS e glibc nova seguem como eram |
 
 ## O que cada sistema pede
 
