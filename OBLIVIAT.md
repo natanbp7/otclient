@@ -30,7 +30,7 @@ para Windows x64, macOS arm64 e Linux x64.
 | `src/CMakeLists.txt` | no Windows, o build `RelWithDebInfo` (o do preset `windows-release`) sai com subsistema de janela, sem console |
 | `cmake/icon/otcicon.ico` | o ícone do executável de Windows |
 | `obliviat/triplets/arm64-osx-13.cmake` | as bibliotecas do vcpkg com alvo macOS 13 (o jogo sai com alvo 13.3) |
-| `src/framework/core/minizip/crypt.c` | na glibc anterior à 2.36 (a do build de Linux é a 2.28) não existe `arc4random_buf`: ali o sorteio lê o `/dev/urandom`. Windows, macOS e glibc nova seguem como eram |
+| `src/framework/core/minizip/crypt.c` | na glibc anterior à 2.36 (a do build de Linux é a 2.34) não existe `arc4random_buf`: ali o sorteio lê o `/dev/urandom`. Windows, macOS e glibc nova seguem como eram |
 
 ## O que cada sistema pede
 
@@ -38,7 +38,10 @@ para Windows x64, macOS arm64 e Linux x64.
 - **macOS**: Apple Silicon, macOS 13.3 ou mais novo (o `minos` de todo Mach-O é conferido
   no build). O job roda em duas máquinas: a `macos-15` publica na release e a
   `macos-26` é reserva (só o artifact), porque a fila da `macos-15` pode ficar sem máquina;
-- **Linux**: x64, compilado numa imagem de glibc 2.28 com o GCC 14 dela. O build confere a
-  glibc mais nova que o binário pede e o abre de verdade em três distros (AlmaLinux 8,
-  Ubuntu 22.04 e 24.04) com um X virtual. Do sistema ele usa o `libGL.so.1`, o
-  `libX11.so.6` e, para o som, o `libasound.so.2`.
+- **Linux**: x64, compilado numa imagem de glibc 2.34 (`manylinux_2_34`) com o GCC 14 dela:
+  Ubuntu 22.04+, Debian 12+, Fedora, Mint 21+, SteamOS. O build confere a glibc mais nova
+  que o binário pede e o abre de verdade em quatro distros (AlmaLinux 9, Debian 12, Ubuntu
+  22.04 e 24.04) com um X virtual. Do sistema ele usa o `libGL.so.1`, o `libX11.so.6` e,
+  para o som, o `libasound.so.2`. A imagem de glibc 2.28 foi tentada e **reprovou** com o
+  conteúdo do jogo num sistema de relógio instável (o que foi medido e a causa provável
+  estão no cabeçalho do job, no workflow).

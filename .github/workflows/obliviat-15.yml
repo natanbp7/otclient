@@ -33,7 +33,7 @@ env:
   # Mudou flag de build AQUI no workflow (e nao em src/, cmake/, vcpkg.json)?
   # Subir o numero: ele entra na chave do motor guardado, senao volta o velho.
   RECEITA: '1'
-  # Qual build de Linux vai para a release: "portavel" (glibc 2.28) ou "ubuntu"
+  # Qual build de Linux vai para a release: "portavel" (glibc 2.34) ou "ubuntu"
   # (o do ubuntu-24.04, glibc 2.39), que fica de reserva.
   LINUX_PUBLICA: portavel
 
@@ -396,23 +396,33 @@ jobs:
             OTClient-mac-arm64.zip OTClient-mac-arm64.zip.sha256 OTClient-mac-arm64.commit
 
   # ---------------------------------------------------------------------------
-  # Linux x64, portavel: compilado numa imagem de glibc 2.28 (AlmaLinux 8, a
-  # manylinux_2_28) com o GCC 14 dela. O binario roda em qualquer distro com
-  # glibc >= 2.28: Ubuntu 20.04+, Debian 10+, Fedora, Arch, SteamOS, Mint 20+.
+  # Linux x64, portavel: compilado numa imagem de glibc 2.34 (AlmaLinux 9, a
+  # manylinux_2_34) com o GCC 14 dela. O binario roda em qualquer distro com
+  # glibc >= 2.34: Ubuntu 22.04+, Debian 12+, Fedora, Arch, SteamOS, Mint 21+.
+  #
+  # NAO descer para a manylinux_2_28 sem provar de novo (tentado em
+  # 23/12/2026). Medido: numa VM do Docker Desktop cujo relogio de parede
+  # pulava 24 s para tras e para a frente, o motor de glibc 2.28 falhou nas 3
+  # tentativas com o conteudo do jogo (travou no boot, travou no login, recebeu
+  # a lista de personagens estragada) e o de glibc 2.39, na mesma VM, entrou no
+  # jogo nas 3. Causa provavel, nao isolada: a glibc so tem espera com relogio
+  # monotonico (pthread_cond_clockwait) a partir da 2.30, e a libstdc++ feita
+  # contra a 2.28 conta todo prazo pelo relogio de parede. As sondas daqui nao
+  # pegam isso: elas so conferem que o motor abre.
   # ---------------------------------------------------------------------------
   linux:
-    name: Linux x64 (glibc 2.28)
+    name: Linux x64 (glibc 2.34)
     if: ${{ !contains(github.event.head_commit.message, '[so:') || contains(github.event.head_commit.message, '[so:linux]') }}
     runs-on: ubuntu-24.04
     container:
-      image: quay.io/pypa/manylinux_2_28_x86_64
+      image: quay.io/pypa/manylinux_2_34_x86_64
     timeout-minutes: 180
     # dentro de um container o padrao do Actions e "sh -e", nao o bash
     defaults:
       run:
         shell: bash
     env:
-      GLIBC_MAXIMA: '2.28'
+      GLIBC_MAXIMA: '2.34'
       # sobe quando as flags de link deste job mudam: o motor em cache e por fonte
       LIGACAO: '2'
 
@@ -424,7 +434,7 @@ jobs:
           ldd --version | sed -n 1p
           gcc --version | sed -n 1p
           dnf install -y dnf-plugins-core
-          dnf config-manager --set-enabled powertools || true
+          dnf config-manager --set-enabled crb || dnf config-manager --set-enabled powertools || true
           dnf install -y --setopt=install_weak_deps=False \
             git curl zip unzip tar xz bzip2 which file findutils diffutils patch make \
             perl-core perl-IPC-Cmd pkgconf-pkg-config kernel-headers \
@@ -451,15 +461,15 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: build/linux-release/bin/otclient
-          key: obliviat15-motor-linux-glibc228-r${{ env.RECEITA }}-l${{ env.LIGACAO }}-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**') }}
+          key: obliviat15-motor-linux-glibc234-r${{ env.RECEITA }}-l${{ env.LIGACAO }}-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**') }}
 
       - name: Restaurar as bibliotecas do vcpkg
         if: steps.motor.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: vcpkg-bin
-          key: obliviat15-vcpkg-bin-linux-glibc228-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: obliviat15-vcpkg-bin-linux-glibc228-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**') }}-
+          key: obliviat15-vcpkg-bin-linux-glibc234-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: obliviat15-vcpkg-bin-linux-glibc234-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**') }}-
 
       - name: vcpkg
         if: steps.motor.outputs.cache-hit != 'true'
@@ -475,11 +485,6 @@ jobs:
       # sistema (GCC 8) nao tem como biblioteca estatica, sozinho. E o OpenGL
       # vai pelo libGL.so.1 de sempre (LEGACY), nao pelo libOpenGL.so.0 do
       # GLVND, que nem toda instalacao tem.
-      # -lanl: o httplib resolve nome com getaddrinfo_a/gai_*, que na glibc
-      # anterior a 2.34 moram na libanl (depois entraram na libc; a libanl.so.1
-      # segue existindo vazia, entao o binario abre nas duas). Vai pelo
-      # CMAKE_CXX_STANDARD_LIBRARIES porque ele entra no FIM da linha do link, e
-      # com --as-needed biblioteca antes dos objetos e descartada.
       # --as-needed no COMECO da linha: o projeto so o liga depois de listar
       # libGLU, libSM, libICE e libXext, e o GCC da Red Hat (ao contrario do do
       # Ubuntu) nao o traz ligado de fabrica. Sem isto o binario pedia as quatro
@@ -500,8 +505,7 @@ jobs:
             -DOPTIONS_ENABLE_CCACHE=OFF \
             -DOTCLIENT_BUILD_TESTS=OFF \
             -DOpenGL_GL_PREFERENCE=LEGACY \
-            -DCMAKE_EXE_LINKER_FLAGS=-Wl,--as-needed \
-            -DCMAKE_CXX_STANDARD_LIBRARIES=-lanl
+            -DCMAKE_EXE_LINKER_FLAGS=-Wl,--as-needed
           cmake --build --preset linux-release --target otclient 2>&1 | tee build.log
           ls -la build/linux-release/bin
 
@@ -517,7 +521,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: vcpkg-bin
-          key: obliviat15-vcpkg-bin-linux-glibc228-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: obliviat15-vcpkg-bin-linux-glibc234-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       # O que o binario pede do sistema de quem joga. Reprova se algum simbolo
       # pedir glibc mais nova que a GLIBC_MAXIMA.
@@ -546,7 +550,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: build/linux-release/bin/otclient
-          key: obliviat15-motor-linux-glibc228-r${{ env.RECEITA }}-l${{ env.LIGACAO }}-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**') }}
+          key: obliviat15-motor-linux-glibc234-r${{ env.RECEITA }}-l${{ env.LIGACAO }}-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**') }}
 
       # O binario vai sem os simbolos de depuracao (centenas de MB); eles ficam
       # ao lado, num arquivo proprio, para ler um crash.
@@ -722,8 +726,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - nome: almalinux-8
-            imagem: almalinux:8
+          - nome: almalinux-9
+            imagem: almalinux:9
+          - nome: debian-12
+            imagem: debian:12
           - nome: ubuntu-22.04
             imagem: ubuntu:22.04
           - nome: ubuntu-24.04
@@ -821,7 +827,7 @@ jobs:
           # o portavel so vai para a release se abriu nas tres distros da sonda
           if [ "$LINUX_PUBLICA" = "portavel" ] && [ "$PORTAVEL" = "success" ] && [ "$SONDA" = "success" ]; then
             echo "nome=motor-15-linux-portavel" >> "$GITHUB_OUTPUT"
-            echo "nota=glibc 2.28 ou mais nova" >> "$GITHUB_OUTPUT"
+            echo "nota=glibc 2.34 ou mais nova" >> "$GITHUB_OUTPUT"
           elif [ "$LINUX_PUBLICA" = "ubuntu" ] && [ "$UBUNTU" = "success" ]; then
             echo "nome=motor-15-linux-ubuntu" >> "$GITHUB_OUTPUT"
             echo "nota=glibc 2.38 ou mais nova (build de reserva, ubuntu-24.04)" >> "$GITHUB_OUTPUT"
