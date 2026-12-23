@@ -206,7 +206,18 @@ void GraphicalApplication::run()
 
         g_luaThreadId = g_eventThreadId = stdext::getThreadId();
         while (!m_stopping) {
-            poll();
+            // Obliviat: an exception leaving poll() used to be stored in this
+            // task's future and nobody read it: the event loop died in silence
+            // with the window still open (no timer, no network, no Lua).
+            try {
+                poll();
+            } catch (const std::exception& e) {
+                static int warnings = 0;
+                if (warnings < 20) {
+                    ++warnings;
+                    g_logger.error("exception in the event loop: {}", e.what());
+                }
+            }
 
             if (!g_window.isVisible()) {
                 stdext::millisleep(10);

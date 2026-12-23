@@ -34,10 +34,8 @@ env:
   # Subir o numero: ele entra na chave do motor guardado, senao volta o velho.
   RECEITA: '1'
   # Qual build de Linux vai para a release: "portavel" (glibc 2.34) ou "ubuntu"
-  # (o do ubuntu-24.04, pede glibc 2.38). Desde 23/12/2026 e o "ubuntu": foi o
-  # unico que entrou no jogo com o conteudo de verdade (ver o cabecalho do job
-  # "linux"). O portavel segue sendo compilado e sondado, so nao e publicado.
-  LINUX_PUBLICA: ubuntu
+  # (o do ubuntu-24.04, pede glibc 2.38), que fica de reserva.
+  LINUX_PUBLICA: portavel
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -402,15 +400,16 @@ jobs:
   # manylinux_2_34) com o GCC 14 dela. O binario roda em qualquer distro com
   # glibc >= 2.34: Ubuntu 22.04+, Debian 12+, Fedora, Arch, SteamOS, Mint 21+.
   #
-  # NAO descer para a manylinux_2_28 sem provar de novo (tentado em
-  # 23/12/2026). Medido: numa VM do Docker Desktop cujo relogio de parede
-  # pulava 24 s para tras e para a frente, o motor de glibc 2.28 falhou nas 3
-  # tentativas com o conteudo do jogo (travou no boot, travou no login, recebeu
-  # a lista de personagens estragada) e o de glibc 2.39, na mesma VM, entrou no
-  # jogo nas 3. Causa provavel, nao isolada: a glibc so tem espera com relogio
-  # monotonico (pthread_cond_clockwait) a partir da 2.30, e a libstdc++ feita
-  # contra a 2.28 conta todo prazo pelo relogio de parede. As sondas daqui nao
-  # pegam isso: elas so conferem que o motor abre.
+  # A manylinux_2_28 (glibc 2.28: Ubuntu 20.04, Debian 11, RHEL 8) compila e
+  # abre nas sondas; so pede de volta o "-lanl" na ligacao (getaddrinfo_a mora
+  # na libanl ate a glibc 2.33). Saiu daqui em 23/12/2026 por um engano de
+  # diagnostico: o motor ficava de pe sem evento nenhum disparar num teste com
+  # o conteudo do jogo, e a suspeita caiu na glibc antiga e no relogio. Nao era:
+  # a maquina do teste nao tinha aparelho de som, e ai o StreamSoundSource lia
+  # uma variavel sem valor e formatava um alGetString nulo, o que lancava uma
+  # excecao (fmt::format_error, vista com o gdb) de dentro do laco de eventos
+  # (ver OBLIVIAT.md). O build do ubuntu-24.04 escapava, ao que tudo indica pelo
+  # valor que calhava de estar na pilha.
   # ---------------------------------------------------------------------------
   linux:
     name: Linux x64 (glibc 2.34)

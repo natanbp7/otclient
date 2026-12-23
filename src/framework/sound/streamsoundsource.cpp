@@ -109,7 +109,14 @@ void StreamSoundSource::setLooping(const bool looping)
 
 void StreamSoundSource::queueBuffers()
 {
-    int queued;
+    // Obliviat: on a machine without an audio device there is no context and
+    // OpenAL writes nothing to "queued". It used to be read uninitialized: by
+    // luck of the build the loop below ran, every OpenAL call failed and the
+    // error log threw (null alGetString), killing the event loop.
+    if (!alcGetCurrentContext())
+        return;
+
+    int queued = 0;
     alGetSourcei(m_sourceId, AL_BUFFERS_QUEUED, &queued);
     for (int i = 0; i < STREAM_FRAGMENTS - queued; ++i) {
         if (!fillBufferAndQueue(m_buffers[i]->getBufferId()))
@@ -119,7 +126,7 @@ void StreamSoundSource::queueBuffers()
 
 void StreamSoundSource::unqueueBuffers() const
 {
-    int queued;
+    int queued = 0;
     alGetSourcei(m_sourceId, AL_BUFFERS_QUEUED, &queued);
     for (int i = 0; i < queued; ++i) {
         uint32_t buffer;
@@ -199,12 +206,12 @@ bool StreamSoundSource::fillBufferAndQueue(const uint32_t buffer)
         alBufferData(buffer, format, bufferData.data(), bytesRead, m_soundFile->getRate());
         ALenum err = alGetError();
         if (err != AL_NO_ERROR)
-            g_logger.error("Unable to refill audio buffer for '{}': {}", m_soundFile->getName(), alGetString(err));
+            g_logger.error("Unable to refill audio buffer for '{}': {}", m_soundFile->getName(), alErrorText(err));
 
         alSourceQueueBuffers(m_sourceId, 1, &buffer);
         err = alGetError();
         if (err != AL_NO_ERROR)
-            g_logger.error("Unable to queue audio buffer for '{}': {}", m_soundFile->getName(), alGetString(err));
+            g_logger.error("Unable to queue audio buffer for '{}': {}", m_soundFile->getName(), alErrorText(err));
     }
 
     // return false if there aren't more buffers to fill

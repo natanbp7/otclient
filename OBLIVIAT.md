@@ -31,6 +31,8 @@ para Windows x64, macOS arm64 e Linux x64.
 | `cmake/icon/otcicon.ico` | o ícone do executável de Windows |
 | `obliviat/triplets/arm64-osx-13.cmake` | as bibliotecas do vcpkg com alvo macOS 13 (o jogo sai com alvo 13.3) |
 | `src/framework/core/minizip/crypt.c` | na glibc anterior à 2.36 (a do build de Linux é a 2.34) não existe `arc4random_buf`: ali o sorteio lê o `/dev/urandom`. Windows, macOS e glibc nova seguem como eram |
+| `src/framework/sound/` (`declarations.h`, `streamsoundsource.cpp`, `soundsource.cpp`, `soundbuffer.cpp`, `soundeffect.cpp`) | máquina **sem aparelho de som**: sem contexto de áudio o OpenAL não escreve nas variáveis de saída e o `alGetString` devolve nulo. O `StreamSoundSource::queueBuffers` lia o `queued` sem valor e, conforme o build, enfileirava mesmo assim; cada chamada falhava e o aviso de erro formatava o ponteiro nulo, o que faz o `fmt` lançar `format_error`. Agora a fila não roda sem contexto, as variáveis nascem com valor e o texto do erro nunca é nulo (`alErrorText`) |
+| `src/framework/core/graphicalapplication.cpp` | o laço de eventos (a tarefa do `submit_task` que chama o `poll()`) registra a exceção que escapar e segue. Antes ela ficava guardada no `future` da tarefa, que ninguém lia: o laço morria calado, com a janela aberta e o laço de desenho rodando — sem timer, sem rede, sem Lua |
 
 ## O que cada sistema pede
 
@@ -42,6 +44,9 @@ para Windows x64, macOS arm64 e Linux x64.
   Ubuntu 22.04+, Debian 12+, Fedora, Mint 21+, SteamOS. O build confere a glibc mais nova
   que o binário pede e o abre de verdade em quatro distros (AlmaLinux 9, Debian 12, Ubuntu
   22.04 e 24.04) com um X virtual. Do sistema ele usa o `libGL.so.1`, o `libX11.so.6` e,
-  para o som, o `libasound.so.2`. A imagem de glibc 2.28 foi tentada e **reprovou** com o
-  conteúdo do jogo num sistema de relógio instável (o que foi medido e a causa provável
-  estão no cabeçalho do job, no workflow).
+  para o som, o `libasound.so.2` (sem ele, ou sem aparelho de som, o jogo abre mudo). A
+  sonda confere também que um evento agendado dispara: um motor de pé com a janela aberta
+  pode estar com o laço de eventos morto. Foi o que aconteceu em 23/12/2026 num teste com
+  o conteúdo do jogo e sem aparelho de som (as duas últimas linhas da tabela acima), e a
+  suspeita caiu por engano na glibc 2.28: a `manylinux_2_28` compila e abre nas sondas, e
+  dá para voltar a ela se uma distro mais antiga importar (o cabeçalho do job diz como).

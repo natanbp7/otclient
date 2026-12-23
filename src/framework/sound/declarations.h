@@ -33,6 +33,15 @@
 #include <AL/efx-presets.h>
 #include <AL/efx.h>
 
+// Obliviat: without an audio device there is no OpenAL context, and then
+// alGetString() returns null. A null char* given to g_logger.error("{}") makes
+// fmt throw format_error ("string pointer is null") from inside the event loop.
+inline const char* alErrorText(const ALenum err)
+{
+    const char* const text = alGetString(err);
+    return text ? text : "no audio context";
+}
+
 class SoundManager;
 class SoundSource;
 class SoundBuffer;
