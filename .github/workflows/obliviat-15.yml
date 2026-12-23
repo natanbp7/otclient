@@ -402,7 +402,7 @@ jobs:
           dnf install -y --setopt=install_weak_deps=False \
             git curl zip unzip tar xz bzip2 which file findutils diffutils patch make \
             perl-core perl-IPC-Cmd pkgconf-pkg-config kernel-headers \
-            autoconf automake libtool \
+            autoconf autoconf-archive automake libtool \
             libX11-devel libXext-devel libXcursor-devel libXi-devel libXinerama-devel libXrandr-devel \
             mesa-libGL-devel libglvnd-devel
           dnf install -y --setopt=install_weak_deps=False libXmu-devel mesa-libGLU-devel || true
