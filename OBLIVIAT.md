@@ -36,7 +36,8 @@ para Windows x64, macOS arm64 e Linux x64.
 
 - **Windows**: x64, nenhuma DLL além das do sistema (tudo estático);
 - **macOS**: Apple Silicon, macOS 13.3 ou mais novo (o `minos` de todo Mach-O é conferido
-  no build);
+  no build). O job roda em duas máquinas: a `macos-15` publica na release e a
+  `macos-26` é reserva (só o artifact), porque a fila da `macos-15` pode ficar sem máquina;
 - **Linux**: x64, compilado numa imagem de glibc 2.28 com o GCC 14 dela. O build confere a
   glibc mais nova que o binário pede e o abre de verdade em três distros (AlmaLinux 8,
   Ubuntu 22.04 e 24.04) com um X virtual. Do sistema ele usa o `libGL.so.1`, o

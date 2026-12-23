@@ -181,10 +181,26 @@ jobs:
   # ---------------------------------------------------------------------------
   # macOS arm64 (alvo de versao 13.3)
   # ---------------------------------------------------------------------------
+  # Duas maquinas: a macos-15 (a do CI do upstream 4.2 e a do branch
+  # obliviat-mac) e a que publica na release; a macos-26 e reserva e so deixa
+  # o artifact. Em 23/12/2026 o GitHub cancelou quatro vezes seguidas o job da
+  # macos-15 depois de 15 min na fila ("The job was not acquired by Runner of
+  # type hosted even after multiple attempts", falta de maquina arm64): a
+  # segunda etiqueta e outra fila.
   mac:
-    name: macOS arm64
+    name: macOS arm64 (${{ matrix.runner }})
     if: ${{ !contains(github.event.head_commit.message, '[so:') || contains(github.event.head_commit.message, '[so:mac]') }}
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            publica: sim
+            artefato: motor-15-mac
+          - runner: macos-26
+            publica: nao
+            artefato: motor-15-mac-reserva-macos-26
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     env:
       BUILD_DIR: build-macos-release
@@ -203,12 +219,19 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Maquina
+        run: |
+          sw_vers
+          xcodebuild -version
+          xcrun --show-sdk-version
+          clang --version | sed -n 1p
+
       - name: Restaurar o motor ja compilado
         id: motor
         uses: actions/cache/restore@v4
         with:
           path: build-macos-release/bin/OTClient.app
-          key: obliviat15-motor-macos${{ env.MACOSX_DEPLOYMENT_TARGET }}-r${{ env.RECEITA }}-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**', 'obliviat/triplets/**') }}
+          key: obliviat15-motor-${{ matrix.runner }}-alvo${{ env.MACOSX_DEPLOYMENT_TARGET }}-r${{ env.RECEITA }}-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**', 'obliviat/triplets/**') }}
 
       - name: Get vcpkg commit ID
         if: steps.motor.outputs.cache-hit != 'true'
@@ -242,8 +265,8 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: vcpkg-bin
-          key: obliviat15-vcpkg-bin-mac-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**', 'obliviat/triplets/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: obliviat15-vcpkg-bin-mac-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**', 'obliviat/triplets/**') }}-
+          key: obliviat15-vcpkg-bin-${{ matrix.runner }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**', 'obliviat/triplets/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: obliviat15-vcpkg-bin-${{ matrix.runner }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**', 'obliviat/triplets/**') }}-
 
       - name: Configure and Build
         if: steps.motor.outputs.cache-hit != 'true'
@@ -273,7 +296,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: vcpkg-bin
-          key: obliviat15-vcpkg-bin-mac-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**', 'obliviat/triplets/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: obliviat15-vcpkg-bin-${{ matrix.runner }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**', 'obliviat/triplets/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       # Todo Mach-O do app com minos igual ao alvo, e nenhum objeto mais novo que
       # ele no link (o aviso do ld e o sinal de dependencia do vcpkg compilada
@@ -309,7 +332,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: build-macos-release/bin/OTClient.app
-          key: obliviat15-motor-macos${{ env.MACOSX_DEPLOYMENT_TARGET }}-r${{ env.RECEITA }}-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**', 'obliviat/triplets/**') }}
+          key: obliviat15-motor-${{ matrix.runner }}-alvo${{ env.MACOSX_DEPLOYMENT_TARGET }}-r${{ env.RECEITA }}-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**', 'obliviat/triplets/**') }}
 
       # O runner nao tem OpenGL acelerado: o esperado e o motor carregar, achar
       # o init.lua e cair em "Failed to create OpenGL pixel format". Prova que o
@@ -347,7 +370,7 @@ jobs:
       - name: Upload (artifact)
         uses: actions/upload-artifact@v4
         with:
-          name: motor-15-mac
+          name: ${{ matrix.artefato }}
           path: |
             OTClient-mac-arm64.zip
             OTClient-mac-arm64.zip.sha256
@@ -359,6 +382,7 @@ jobs:
       # Mesmo contrato da release motor-mac (os tres nomes de arquivo), para o
       # workflow do launcher so trocar o nome da release.
       - name: Publicar o motor (release motor-15-mac)
+        if: matrix.publica == 'sim'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
