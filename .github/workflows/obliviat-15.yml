@@ -292,7 +292,7 @@ jobs:
           if [ -f build.log ]; then
             n="$( { grep -c 'built for newer' build.log || true; } )"
             echo "objetos mais novos que o alvo no link: $n"
-            grep 'built for newer' build.log | head -20 || true
+            grep 'built for newer' build.log | sed -n '1,20p' || true
             [ "$n" = "0" ] || ruim=1
           fi
           if [ "$ruim" != "0" ]; then
@@ -449,6 +449,11 @@ jobs:
       # sistema (GCC 8) nao tem como biblioteca estatica, sozinho. E o OpenGL
       # vai pelo libGL.so.1 de sempre (LEGACY), nao pelo libOpenGL.so.0 do
       # GLVND, que nem toda instalacao tem.
+      # -lanl: o httplib resolve nome com getaddrinfo_a/gai_*, que na glibc
+      # anterior a 2.34 moram na libanl (depois entraram na libc; a libanl.so.1
+      # segue existindo vazia, entao o binario abre nas duas). Vai pelo
+      # CMAKE_CXX_STANDARD_LIBRARIES porque ele entra no FIM da linha do link, e
+      # com --as-needed biblioteca antes dos objetos e descartada.
       - name: Configure and Build
         if: steps.motor.outputs.cache-hit != 'true'
         run: |
@@ -463,15 +468,16 @@ jobs:
             -DOPTIONS_ENABLE_IPO=OFF \
             -DOPTIONS_ENABLE_CCACHE=OFF \
             -DOTCLIENT_BUILD_TESTS=OFF \
-            -DOpenGL_GL_PREFERENCE=LEGACY
+            -DOpenGL_GL_PREFERENCE=LEGACY \
+            -DCMAKE_CXX_STANDARD_LIBRARIES=-lanl
           cmake --build --preset linux-release --target otclient 2>&1 | tee build.log
           ls -la build/linux-release/bin
 
       - name: Logs do vcpkg (se falhou)
         if: failure()
         run: |
-          find /opt/vcpkg/buildtrees build -maxdepth 3 \( -name '*-err.log' -o -name '*-out.log' -o -name 'vcpkg-manifest-install.log' \) -size +0 2>/dev/null | head -40
-          for f in $(find /opt/vcpkg/buildtrees -maxdepth 2 -name '*-err.log' -size +0 2>/dev/null | head -6); do echo "=== $f"; tail -40 "$f"; done
+          find /opt/vcpkg/buildtrees build -maxdepth 3 \( -name '*-err.log' -o -name '*-out.log' -o -name 'vcpkg-manifest-install.log' \) -size +0 2>/dev/null | sed -n '1,40p'
+          for f in $(find /opt/vcpkg/buildtrees -maxdepth 2 -name '*-err.log' -size +0 2>/dev/null | sed -n '1,6p'); do echo "=== $f"; tail -40 "$f"; done
           tail -80 build/linux-release/vcpkg-manifest-install.log 2>/dev/null || true
 
       - name: Guardar as bibliotecas do vcpkg
@@ -784,7 +790,7 @@ jobs:
             echo "nota=glibc 2.28 ou mais nova" >> "$GITHUB_OUTPUT"
           elif [ "$LINUX_PUBLICA" = "ubuntu" ] && [ "$UBUNTU" = "success" ]; then
             echo "nome=motor-15-linux-ubuntu" >> "$GITHUB_OUTPUT"
-            echo "nota=glibc 2.39 ou mais nova (build de reserva)" >> "$GITHUB_OUTPUT"
+            echo "nota=glibc 2.38 ou mais nova (build de reserva, ubuntu-24.04)" >> "$GITHUB_OUTPUT"
           else
             echo "O build pedido ($LINUX_PUBLICA) nao saiu: nada publicado."
             echo "nome=" >> "$GITHUB_OUTPUT"
