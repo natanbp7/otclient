@@ -34,8 +34,10 @@ env:
   # Subir o numero: ele entra na chave do motor guardado, senao volta o velho.
   RECEITA: '1'
   # Qual build de Linux vai para a release: "portavel" (glibc 2.34) ou "ubuntu"
-  # (o do ubuntu-24.04, glibc 2.39), que fica de reserva.
-  LINUX_PUBLICA: portavel
+  # (o do ubuntu-24.04, pede glibc 2.38). Desde 23/12/2026 e o "ubuntu": foi o
+  # unico que entrou no jogo com o conteudo de verdade (ver o cabecalho do job
+  # "linux"). O portavel segue sendo compilado e sondado, so nao e publicado.
+  LINUX_PUBLICA: ubuntu
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -708,13 +710,14 @@ jobs:
           retention-days: 14
 
   # ---------------------------------------------------------------------------
-  # Sonda do Linux portavel: o binario aberto de verdade em tres distros, com um
-  # X virtual (Xvfb) e o OpenGL por software do Mesa, usando o conteudo de
-  # fabrica do OTClient deste branch. Vivo depois de 40 s = passou.
+  # Sonda do Linux: o binario aberto de verdade com um X virtual (Xvfb) e o
+  # OpenGL por software do Mesa, usando o conteudo de fabrica do OTClient deste
+  # branch. O portavel em quatro distros, o do ubuntu-24.04 na propria 24.04.
+  # Passou = vivo depois de 40 s E com os eventos agendados disparando.
   # ---------------------------------------------------------------------------
   linux-sonda:
     name: Sonda Linux (${{ matrix.nome }})
-    needs: linux
+    needs: [linux, linux-ubuntu]
     runs-on: ubuntu-24.04
     container:
       image: ${{ matrix.imagem }}
@@ -728,12 +731,20 @@ jobs:
         include:
           - nome: almalinux-9
             imagem: almalinux:9
+            artefato: motor-15-linux-portavel
           - nome: debian-12
             imagem: debian:12
+            artefato: motor-15-linux-portavel
           - nome: ubuntu-22.04
             imagem: ubuntu:22.04
+            artefato: motor-15-linux-portavel
           - nome: ubuntu-24.04
             imagem: ubuntu:24.04
+            artefato: motor-15-linux-portavel
+          # o build do ubuntu-24.04 (glibc 2.38+) so abre na propria 24.04
+          - nome: ubuntu-24.04-build-ubuntu
+            imagem: ubuntu:24.04
+            artefato: motor-15-linux-ubuntu
 
     steps:
       - name: X virtual, Mesa e as bibliotecas de quem joga
@@ -755,12 +766,22 @@ jobs:
       - name: Baixar o motor
         uses: actions/download-artifact@v4
         with:
-          name: motor-15-linux-portavel
+          name: ${{ matrix.artefato }}
           path: motor
 
-      - name: Abrir por 40 s
+      # Abrir nao basta: em 23/12/2026 um motor ficou de pe com o laco rodando e
+      # nenhum evento agendado disparando (o roteiro de login nunca comecava). O
+      # otclientrc.lua de fabrica ganha tres linhas que agendam um evento de 3 s e
+      # um ciclo de 1 s, e a sonda exige os dois avisos na saida.
+      - name: Abrir por 40 s (e conferir que evento agendado dispara)
         run: |
           set -u
+          cat >> otclientrc.lua <<'RC'
+
+          local sonda_t0, sonda_n = g_clock.millis(), 0
+          scheduleEvent(function() g_logger.warning('[SONDA] evento de 3 s disparou aos ' .. (g_clock.millis() - sonda_t0) .. ' ms') end, 3000)
+          cycleEvent(function() sonda_n = sonda_n + 1; if sonda_n == 10 then g_logger.warning('[SONDA] 10 ciclos de 1 s aos ' .. (g_clock.millis() - sonda_t0) .. ' ms') end end, 1000)
+          RC
           tar -xzf motor/OTClient-linux-x64.tar.gz
           ls -la otclient
           echo "--- ldd"
@@ -793,6 +814,13 @@ jobs:
           tail -60 sonda/stdout.log || true
           ls -la sonda
           [ "$vivo" = "1" ] || exit 1
+          echo "--- eventos agendados"
+          grep -a '\[SONDA\]' sonda/stdout.log | tee -a sonda/estado.txt || true
+          if ! grep -aq 'SONDA\] evento de 3 s disparou' sonda/stdout.log || ! grep -aq 'SONDA\] 10 ciclos de 1 s' sonda/stdout.log; then
+            echo "EVENTO_AGENDADO_NAO_DISPAROU" | tee -a sonda/estado.txt
+            exit 1
+          fi
+          echo "EVENTOS_AGENDADOS_OK" | tee -a sonda/estado.txt
 
       - name: Upload sonda
         if: always()
