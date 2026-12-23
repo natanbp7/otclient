@@ -1105,12 +1105,15 @@ endif()
 # *****************************************************************************
 # Enable otclient console only for debug build
 # *****************************************************************************
+# Obliviat: o preset windows-release e RelWithDebInfo (otimizado, com .pdb), e
+# no upstream esse tipo de build sai com subsistema de console -- o jogo abria
+# uma janela preta atras da janela dele. Aqui ele sai como o Release: janela.
 if(WIN32)
   set_target_properties(${PROJECT_NAME}
           PROPERTIES
           LINK_FLAGS_DEBUG "/SUBSYSTEM:CONSOLE"
           LINK_FLAGS_RELEASE "/SUBSYSTEM:windows /ENTRY:mainCRTStartup"
-          LINK_FLAGS_RELWITHDEBINFO "/SUBSYSTEM:CONSOLE"
+          LINK_FLAGS_RELWITHDEBINFO "/SUBSYSTEM:windows /ENTRY:mainCRTStartup"
           LINK_FLAGS_MINSIZEREL "/SUBSYSTEM:windows /ENTRY:mainCRTStartup"
   )
 endif(WIN32)

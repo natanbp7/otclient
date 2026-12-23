@@ -1,0 +1,808 @@
+name: Obliviat 15 (motor)
+
+# O motor do cliente da versao 15: o OTClient da tag 4.2 (commit 4955a3fa),
+# compilado para Windows x64, macOS arm64 e Linux x64. Cada sistema publica o
+# seu numa release propria deste fork (motor-15-windows, motor-15-mac,
+# motor-15-linux); a motor-mac e do branch obliviat-mac e nao e tocada aqui.
+#
+# So o motor: nenhum conteudo do jogo passa por este repo. As sondas de Linux e
+# de macOS abrem o motor com o conteudo do proprio OTClient (init.lua, data,
+# modules e mods deste branch, os de fabrica), so para ver se ele sobe.
+#
+# Os passos de build seguem os .github/workflows/reusable-build-*.yml do
+# upstream nesta tag. O que muda: o cache binario do vcpkg e uma pasta guardada
+# pelo actions/cache (o do upstream e um feed NuGet com token), o motor pronto
+# fica em cache pela soma dos fontes, e o Windows sai sem console (o patch esta
+# em src/CMakeLists.txt).
+#
+# O workflow_dispatch so vale quando este arquivo estiver no branch padrao do
+# repo; enquanto nao estiver, cada push no branch roda tudo. Para mexer num
+# sistema so, por "[so:windows]", "[so:mac]" ou "[so:linux]" na mensagem do
+# commit: os outros jobs nem comecam.
+
+on:
+  push:
+    branches: [obliviat-15]
+  workflow_dispatch:
+
+permissions:
+  # write: cada job sobe o motor na release dele
+  contents: write
+
+env:
+  # Mudou flag de build AQUI no workflow (e nao em src/, cmake/, vcpkg.json)?
+  # Subir o numero: ele entra na chave do motor guardado, senao volta o velho.
+  RECEITA: '1'
+  # Qual build de Linux vai para a release: "portavel" (glibc 2.28) ou "ubuntu"
+  # (o do ubuntu-24.04, glibc 2.39), que fica de reserva.
+  LINUX_PUBLICA: portavel
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Windows x64
+  # ---------------------------------------------------------------------------
+  windows:
+    name: Windows x64
+    if: ${{ !contains(github.event.head_commit.message, '[so:') || contains(github.event.head_commit.message, '[so:windows]') }}
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 240
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+      VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}\\vcpkg-bin,readwrite"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Restaurar o motor ja compilado
+        id: motor
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            build/windows-release/bin/otclient.exe
+            build/windows-release/bin/otclient.pdb
+          key: obliviat15-motor-windows-r${{ env.RECEITA }}-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**') }}
+
+      - name: Baseline do vcpkg
+        if: steps.motor.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $json = Get-Content vcpkg.json -Raw | ConvertFrom-Json
+          "VCPKG_GIT_COMMIT_ID=$($json.'builtin-baseline')" | Out-File -FilePath $env:GITHUB_ENV -Append
+          New-Item -ItemType Directory -Force -Path vcpkg-bin | Out-Null
+          # como o upstream: o MySQL que vem na imagem atrapalha o find do CMake
+          Remove-Item -Recurse -Force C:\mysql* -ErrorAction SilentlyContinue
+
+      - name: Restaurar as bibliotecas do vcpkg
+        if: steps.motor.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: vcpkg-bin
+          key: obliviat15-vcpkg-bin-windows-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**', 'cmake/triplets/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: obliviat15-vcpkg-bin-windows-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**', 'cmake/triplets/**') }}-
+
+      - name: Setup vcpkg
+        if: steps.motor.outputs.cache-hit != 'true'
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgGitURL: "https://github.com/microsoft/vcpkg.git"
+          vcpkgGitCommitId: ${{ env.VCPKG_GIT_COMMIT_ID }}
+
+      # O preset windows-release do upstream: RelWithDebInfo (otimizado, com
+      # .pdb), tudo estatico. E o mesmo build do otclient.exe da release 4.2;
+      # a diferenca e o subsistema, trocado em src/CMakeLists.txt.
+      - name: Configure and Build
+        if: steps.motor.outputs.cache-hit != 'true'
+        uses: lukka/run-cmake@v10
+        env:
+          VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}\\vcpkg-bin,readwrite"
+        with:
+          configurePreset: windows-release
+          buildPreset: windows-release
+          configurePresetAdditionalArgs: "['-DTOGGLE_BIN_FOLDER=ON', '-DOPTIONS_ENABLE_IPO=OFF', '-DOTCLIENT_BUILD_TESTS=OFF', '-DOPTIONS_ENABLE_SCCACHE=OFF']"
+
+      # Mesmo se o build falhar: as bibliotecas que ficaram prontas valem para a
+      # proxima tentativa.
+      - name: Guardar as bibliotecas do vcpkg
+        if: always() && steps.motor.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: vcpkg-bin
+          key: obliviat15-vcpkg-bin-windows-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**', 'cmake/triplets/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # Roda tambem com o motor vindo do cache: o que importa e o binario.
+      # Subsistema 2 = janela (sem console); 3 = console.
+      - name: Conferir o subsistema (sem console)
+        shell: pwsh
+        run: |
+          $exe = "build/windows-release/bin/otclient.exe"
+          $b = [System.IO.File]::ReadAllBytes((Resolve-Path $exe).Path)
+          $pe = [BitConverter]::ToInt32($b, 0x3C)
+          $maq = [BitConverter]::ToUInt16($b, $pe + 4)
+          $sub = [BitConverter]::ToUInt16($b, $pe + 24 + 68)
+          "tamanho=$($b.Length) maquina=0x$($maq.ToString('x')) subsistema=$sub"
+          if ($maq -ne 0x8664) { throw "MAQUINA_ERRADA" }
+          if ($sub -ne 2) { throw "SUBSISTEMA_ERRADO: $sub (2 = janela, 3 = console)" }
+          "SUBSISTEMA_OK janela"
+          Get-ChildItem build/windows-release/bin | Format-Table Name, Length
+
+      - name: Guardar o motor compilado
+        if: steps.motor.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            build/windows-release/bin/otclient.exe
+            build/windows-release/bin/otclient.pdb
+          key: obliviat15-motor-windows-r${{ env.RECEITA }}-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**') }}
+
+      - name: Empacotar
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p pacote
+          cp build/windows-release/bin/otclient.exe pacote/Obliviat.exe
+          (cd pacote && 7z a -tzip -mx=7 ../Obliviat-windows-x64.zip Obliviat.exe > /dev/null)
+          echo "$(sha256sum Obliviat-windows-x64.zip | cut -d' ' -f1)  Obliviat-windows-x64.zip" | tee Obliviat-windows-x64.zip.sha256
+          echo "$(sha256sum pacote/Obliviat.exe | cut -d' ' -f1)  Obliviat.exe" | tee Obliviat.exe.sha256
+          echo "${GITHUB_SHA}" > Obliviat-windows-x64.commit
+          # os simbolos, para ler um crash pelo offset (dbghelp + .pdb)
+          if [ -f build/windows-release/bin/otclient.pdb ]; then
+            (cd build/windows-release/bin && 7z a -t7z -mx=5 "${GITHUB_WORKSPACE}/otclient-windows-x64-pdb.7z" otclient.pdb > /dev/null)
+          fi
+          ls -la Obliviat-windows-x64.zip otclient-windows-x64-pdb.7z || true
+
+      - name: Upload (artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: motor-15-windows
+          path: |
+            Obliviat-windows-x64.zip
+            Obliviat-windows-x64.zip.sha256
+            Obliviat.exe.sha256
+            Obliviat-windows-x64.commit
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publicar o motor (release motor-15-windows)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! gh release view motor-15-windows --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create motor-15-windows --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
+              --title "Motor da 15 para Windows (x64)" \
+              --notes "OTClient da tag 4.2 (4955a3fa) compilado para Windows x64, sem console. Os arquivos sao trocados a cada build do branch obliviat-15."
+          fi
+          arquivos="Obliviat-windows-x64.zip Obliviat-windows-x64.zip.sha256 Obliviat.exe.sha256 Obliviat-windows-x64.commit"
+          [ -f otclient-windows-x64-pdb.7z ] && arquivos="$arquivos otclient-windows-x64-pdb.7z"
+          gh release upload motor-15-windows --repo "$GITHUB_REPOSITORY" --clobber $arquivos
+
+  # ---------------------------------------------------------------------------
+  # macOS arm64 (alvo de versao 13.3)
+  # ---------------------------------------------------------------------------
+  mac:
+    name: macOS arm64
+    if: ${{ !contains(github.event.head_commit.message, '[so:') || contains(github.event.head_commit.message, '[so:mac]') }}
+    runs-on: macos-15
+    timeout-minutes: 180
+    env:
+      BUILD_DIR: build-macos-release
+      CMAKE_BUILD_PARALLEL_LEVEL: 3
+      # O alvo de versao do macOS, como no branch obliviat-mac. Sem ele tudo sai
+      # para o macOS do runner (15) e o jogo nao sobe num Mac com 13 ou 14.
+      # 13.3, e nao 13.0: o std::format do jogo instancia o to_chars de ponto
+      # flutuante, que a libc++ da Apple so tem a partir do 13.3. As bibliotecas
+      # do vcpkg saem para 13.0 (obliviat/triplets/arm64-osx-13.cmake). NAO
+      # mexer no triplet a toa: o conteudo dele entra no hash do vcpkg.
+      MACOSX_DEPLOYMENT_TARGET: '13.3'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Restaurar o motor ja compilado
+        id: motor
+        uses: actions/cache/restore@v4
+        with:
+          path: build-macos-release/bin/OTClient.app
+          key: obliviat15-motor-macos${{ env.MACOSX_DEPLOYMENT_TARGET }}-r${{ env.RECEITA }}-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**', 'obliviat/triplets/**') }}
+
+      - name: Get vcpkg commit ID
+        if: steps.motor.outputs.cache-hit != 'true'
+        id: vcpkg-step
+        run: |
+          vcpkgCommitId=$(grep '.builtin-baseline' vcpkg.json | awk -F: '{print $2}' | tr -d '," ')
+          echo "vcpkgGitCommitId=$vcpkgCommitId" >> $GITHUB_OUTPUT
+
+      - name: Setup Python
+        if: steps.motor.outputs.cache-hit != 'true'
+        id: python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup vcpkg
+        if: steps.motor.outputs.cache-hit != 'true'
+        uses: lukka/run-vcpkg@a400452f634fe49e9f18d388aeb1809dcc642136
+        env:
+          VCPKG_PYTHON3: ${{ steps.python.outputs.python-path }}
+        with:
+          vcpkgGitCommitId: ${{ steps.vcpkg-step.outputs.vcpkgGitCommitId }}
+          vcpkgJsonGlob: 'vcpkg.json'
+
+      - name: Install CMake and Ninja
+        if: steps.motor.outputs.cache-hit != 'true'
+        uses: lukka/get-cmake@v4.3.4
+
+      - name: Restaurar as bibliotecas do vcpkg
+        if: steps.motor.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: vcpkg-bin
+          key: obliviat15-vcpkg-bin-mac-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**', 'obliviat/triplets/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: obliviat15-vcpkg-bin-mac-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**', 'obliviat/triplets/**') }}-
+
+      - name: Configure and Build
+        if: steps.motor.outputs.cache-hit != 'true'
+        env:
+          VCPKG_TARGET_TRIPLET: arm64-osx-13
+        run: |
+          set -o pipefail
+          mkdir -p "${GITHUB_WORKSPACE}/vcpkg-bin"
+          export VCPKG_BINARY_SOURCES="clear;files,${GITHUB_WORKSPACE}/vcpkg-bin,readwrite"
+          cmake -G Ninja -S . -B "${BUILD_DIR}" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake \
+            -DVCPKG_TARGET_TRIPLET="${VCPKG_TARGET_TRIPLET}" \
+            -DVCPKG_OVERLAY_TRIPLETS="${GITHUB_WORKSPACE}/obliviat/triplets" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET}" \
+            -DTOGGLE_BIN_FOLDER=ON \
+            -DOPTIONS_ENABLE_IPO=OFF \
+            -DOTCLIENT_BUILD_TESTS=OFF \
+            -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG" \
+            -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG" \
+            -DTOGGLE_BOT_PROTECTION=OFF
+          cmake --build "${BUILD_DIR}" --target otclient 2>&1 | tee build.log
+          ls -la "${BUILD_DIR}/bin/OTClient.app/Contents/MacOS"
+
+      - name: Guardar as bibliotecas do vcpkg
+        if: always() && steps.motor.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: vcpkg-bin
+          key: obliviat15-vcpkg-bin-mac-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**', 'obliviat/triplets/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # Todo Mach-O do app com minos igual ao alvo, e nenhum objeto mais novo que
+      # ele no link (o aviso do ld e o sinal de dependencia do vcpkg compilada
+      # sem o triplet). Antes de guardar no cache e antes de publicar.
+      - name: Conferir o alvo de versao do motor
+        run: |
+          set -euo pipefail
+          ruim=0
+          while IFS= read -r -d '' f; do
+            if file "$f" | grep -q 'Mach-O'; then
+              m="$(otool -l "$f" | awk '/LC_BUILD_VERSION/{b=1} b && $1=="minos" && !p {print $2; p=1}')"
+              echo "$f minos=$m $(lipo -archs "$f")"
+              [ "$m" = "$MACOSX_DEPLOYMENT_TARGET" ] || ruim=1
+            fi
+          done < <(find "${BUILD_DIR}/bin/OTClient.app" -type f -print0)
+          if [ -f build.log ]; then
+            n="$( { grep -c 'built for newer' build.log || true; } )"
+            echo "objetos mais novos que o alvo no link: $n"
+            grep 'built for newer' build.log | head -20 || true
+            [ "$n" = "0" ] || ruim=1
+          fi
+          if [ "$ruim" != "0" ]; then
+            echo "ALVO_DE_VERSAO_ERRADO"
+            exit 1
+          fi
+          echo "ALVO_DE_VERSAO_OK ${MACOSX_DEPLOYMENT_TARGET}"
+          plutil -p "${BUILD_DIR}/bin/OTClient.app/Contents/Info.plist"
+          otool -L "${BUILD_DIR}/bin/OTClient.app/Contents/MacOS/OTClient"
+          du -sh "${BUILD_DIR}/bin/OTClient.app"
+
+      - name: Guardar o motor compilado
+        if: steps.motor.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build-macos-release/bin/OTClient.app
+          key: obliviat15-motor-macos${{ env.MACOSX_DEPLOYMENT_TARGET }}-r${{ env.RECEITA }}-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**', 'obliviat/triplets/**') }}
+
+      # O runner nao tem OpenGL acelerado: o esperado e o motor carregar, achar
+      # o init.lua e cair em "Failed to create OpenGL pixel format". Prova que o
+      # binario sobe e acha as bibliotecas do sistema, nao que desenha.
+      - name: Sonda (30 s, conteudo de fabrica do OTClient)
+        continue-on-error: true
+        run: |
+          mkdir -p sonda
+          cp -R "${BUILD_DIR}/bin/OTClient.app" sonda-app.app
+          xattr -cr sonda-app.app
+          codesign --force --deep --sign - sonda-app.app
+          ./sonda-app.app/Contents/MacOS/OTClient > sonda/stdout.log 2>&1 &
+          PID=$!
+          sleep 30
+          if kill -0 $PID 2>/dev/null; then
+            echo "VIVO depois de 30 s" | tee sonda/estado.txt
+            kill $PID || true
+            sleep 2
+            kill -9 $PID 2>/dev/null || true
+          else
+            codigo=0
+            wait $PID || codigo=$?
+            echo "MORREU antes de 30 s, codigo $codigo" | tee sonda/estado.txt
+          fi
+          tail -60 sonda/stdout.log || true
+
+      - name: Empacotar
+        run: |
+          set -euo pipefail
+          ditto -c -k --keepParent "${BUILD_DIR}/bin/OTClient.app" OTClient-mac-arm64.zip
+          shasum -a 256 OTClient-mac-arm64.zip | tee OTClient-mac-arm64.zip.sha256
+          echo "${GITHUB_SHA}" > OTClient-mac-arm64.commit
+          ls -la OTClient-mac-arm64.zip
+
+      - name: Upload (artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: motor-15-mac
+          path: |
+            OTClient-mac-arm64.zip
+            OTClient-mac-arm64.zip.sha256
+            OTClient-mac-arm64.commit
+            sonda/
+          if-no-files-found: error
+          retention-days: 14
+
+      # Mesmo contrato da release motor-mac (os tres nomes de arquivo), para o
+      # workflow do launcher so trocar o nome da release.
+      - name: Publicar o motor (release motor-15-mac)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! gh release view motor-15-mac --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create motor-15-mac --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
+              --title "Motor da 15 para Mac (arm64)" \
+              --notes "OTClient.app da tag 4.2 (4955a3fa) compilado para Apple Silicon, alvo macOS 13.3. Os arquivos sao trocados a cada build do branch obliviat-15."
+          fi
+          gh release upload motor-15-mac --repo "$GITHUB_REPOSITORY" --clobber \
+            OTClient-mac-arm64.zip OTClient-mac-arm64.zip.sha256 OTClient-mac-arm64.commit
+
+  # ---------------------------------------------------------------------------
+  # Linux x64, portavel: compilado numa imagem de glibc 2.28 (AlmaLinux 8, a
+  # manylinux_2_28) com o GCC 14 dela. O binario roda em qualquer distro com
+  # glibc >= 2.28: Ubuntu 20.04+, Debian 10+, Fedora, Arch, SteamOS, Mint 20+.
+  # ---------------------------------------------------------------------------
+  linux:
+    name: Linux x64 (glibc 2.28)
+    if: ${{ !contains(github.event.head_commit.message, '[so:') || contains(github.event.head_commit.message, '[so:linux]') }}
+    runs-on: ubuntu-24.04
+    container:
+      image: quay.io/pypa/manylinux_2_28_x86_64
+    timeout-minutes: 180
+    env:
+      GLIBC_MAXIMA: '2.28'
+
+    steps:
+      - name: Ferramentas e bibliotecas do sistema
+        run: |
+          set -euxo pipefail
+          cat /etc/os-release | head -3
+          ldd --version | head -1
+          gcc --version | head -1
+          dnf install -y dnf-plugins-core
+          dnf config-manager --set-enabled powertools || true
+          dnf install -y --setopt=install_weak_deps=False \
+            git curl zip unzip tar xz bzip2 which file findutils diffutils patch make \
+            perl-core perl-IPC-Cmd pkgconf-pkg-config kernel-headers \
+            autoconf automake libtool \
+            libX11-devel libXext-devel libXcursor-devel libXi-devel libXinerama-devel libXrandr-devel \
+            mesa-libGL-devel libglvnd-devel
+          dnf install -y --setopt=install_weak_deps=False libXmu-devel mesa-libGLU-devel || true
+          # python3, cmake e ninja de uma versao so, no PATH de todos os passos
+          PY=/opt/python/cp312-cp312/bin
+          [ -x "$PY/python" ] || PY="$(ls -d /opt/python/cp31*-cp31*/bin | grep -v t/bin | tail -1)"
+          "$PY/python" -m pip install --no-input 'cmake==3.31.6' ninja
+          ln -sf "$PY/python" /usr/local/bin/python3
+          ln -sf "$PY/cmake" /usr/local/bin/cmake
+          ln -sf "$PY/ninja" /usr/local/bin/ninja
+          cmake --version | head -1
+          ninja --version
+          git config --global --add safe.directory '*'
+
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Restaurar o motor ja compilado
+        id: motor
+        uses: actions/cache/restore@v4
+        with:
+          path: build/linux-release/bin/otclient
+          key: obliviat15-motor-linux-glibc228-r${{ env.RECEITA }}-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**') }}
+
+      - name: Restaurar as bibliotecas do vcpkg
+        if: steps.motor.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: vcpkg-bin
+          key: obliviat15-vcpkg-bin-linux-glibc228-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: obliviat15-vcpkg-bin-linux-glibc228-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**') }}-
+
+      - name: vcpkg
+        if: steps.motor.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          base="$(python3 -c "import json; print(json.load(open('vcpkg.json'))['builtin-baseline'])")"
+          git clone -q https://github.com/microsoft/vcpkg.git /opt/vcpkg
+          git -C /opt/vcpkg checkout -q "$base"
+          /opt/vcpkg/bootstrap-vcpkg.sh -disableMetrics
+
+      # O preset linux-release do upstream (RelWithDebInfo). O libstdc++ novo
+      # entra no binario: o GCC 14 desta imagem liga a parte que o libstdc++ do
+      # sistema (GCC 8) nao tem como biblioteca estatica, sozinho. E o OpenGL
+      # vai pelo libGL.so.1 de sempre (LEGACY), nao pelo libOpenGL.so.0 do
+      # GLVND, que nem toda instalacao tem.
+      - name: Configure and Build
+        if: steps.motor.outputs.cache-hit != 'true'
+        run: |
+          set -eo pipefail
+          export VCPKG_ROOT=/opt/vcpkg
+          mkdir -p "${GITHUB_WORKSPACE}/vcpkg-bin"
+          export VCPKG_BINARY_SOURCES="clear;files,${GITHUB_WORKSPACE}/vcpkg-bin,readwrite"
+          export CC=gcc CXX=g++
+          export ACLOCAL_PATH=/usr/share/aclocal
+          cmake --preset linux-release \
+            -DTOGGLE_BIN_FOLDER=ON \
+            -DOPTIONS_ENABLE_IPO=OFF \
+            -DOPTIONS_ENABLE_CCACHE=OFF \
+            -DOTCLIENT_BUILD_TESTS=OFF \
+            -DOpenGL_GL_PREFERENCE=LEGACY
+          cmake --build --preset linux-release --target otclient 2>&1 | tee build.log
+          ls -la build/linux-release/bin
+
+      - name: Logs do vcpkg (se falhou)
+        if: failure()
+        run: |
+          find /opt/vcpkg/buildtrees build -maxdepth 3 \( -name '*-err.log' -o -name '*-out.log' -o -name 'vcpkg-manifest-install.log' \) -size +0 2>/dev/null | head -40
+          for f in $(find /opt/vcpkg/buildtrees -maxdepth 2 -name '*-err.log' -size +0 2>/dev/null | head -6); do echo "=== $f"; tail -40 "$f"; done
+          tail -80 build/linux-release/vcpkg-manifest-install.log 2>/dev/null || true
+
+      - name: Guardar as bibliotecas do vcpkg
+        if: always() && steps.motor.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: vcpkg-bin
+          key: obliviat15-vcpkg-bin-linux-glibc228-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # O que o binario pede do sistema de quem joga. Reprova se algum simbolo
+      # pedir glibc mais nova que a GLIBC_MAXIMA.
+      - name: Conferir o que o motor pede do sistema
+        run: |
+          set -euo pipefail
+          B=build/linux-release/bin/otclient
+          file "$B"
+          ls -la "$B"
+          echo "--- bibliotecas (NEEDED)"
+          readelf -d "$B" | grep NEEDED
+          glibc="$(objdump -T "$B" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)"
+          glibcxx="$( { objdump -T "$B" | grep -o 'GLIBCXX_[0-9.]*' | sed 's/GLIBCXX_//' | sort -uV | tail -1; } || true )"
+          cxxabi="$( { objdump -T "$B" | grep -o 'CXXABI_[0-9.]*' | sed 's/CXXABI_//' | sort -uV | tail -1; } || true )"
+          echo "GLIBC_MAIS_NOVA=$glibc GLIBCXX_MAIS_NOVA=${glibcxx:-nenhuma} CXXABI_MAIS_NOVA=${cxxabi:-nenhuma}"
+          echo "--- bibliotecas abertas em tempo de execucao (dlopen)"
+          strings "$B" | grep -E '^lib(asound|pulse|pipewire|jack|GL|EGL|X11|Xcursor|Xi|Xrandr|Xinerama)[-.0-9a-z]*\.so' | sort -u || true
+          if [ "$(printf '%s\n%s\n' "$glibc" "$GLIBC_MAXIMA" | sort -V | tail -1)" != "$GLIBC_MAXIMA" ]; then
+            echo "GLIBC_ACIMA_DO_ALVO: $glibc > $GLIBC_MAXIMA"
+            exit 1
+          fi
+          echo "GLIBC_OK <= $GLIBC_MAXIMA"
+
+      - name: Guardar o motor compilado
+        if: steps.motor.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/linux-release/bin/otclient
+          key: obliviat15-motor-linux-glibc228-r${{ env.RECEITA }}-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**') }}
+
+      # O binario vai sem os simbolos de depuracao (centenas de MB); eles ficam
+      # ao lado, num arquivo proprio, para ler um crash.
+      - name: Empacotar
+        run: |
+          set -euo pipefail
+          mkdir -p pacote
+          cp build/linux-release/bin/otclient pacote/otclient
+          objcopy --only-keep-debug pacote/otclient otclient-linux-x64.debug
+          strip --strip-unneeded pacote/otclient
+          objcopy --add-gnu-debuglink=otclient-linux-x64.debug pacote/otclient
+          chmod 755 pacote/otclient
+          tar -C pacote -czf OTClient-linux-x64.tar.gz otclient
+          echo "$(sha256sum OTClient-linux-x64.tar.gz | cut -d' ' -f1)  OTClient-linux-x64.tar.gz" | tee OTClient-linux-x64.tar.gz.sha256
+          echo "${GITHUB_SHA}" > OTClient-linux-x64.commit
+          xz -T0 -6 otclient-linux-x64.debug
+          ls -la pacote OTClient-linux-x64.tar.gz otclient-linux-x64.debug.xz
+
+      - name: Upload (artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: motor-15-linux-portavel
+          path: |
+            OTClient-linux-x64.tar.gz
+            OTClient-linux-x64.tar.gz.sha256
+            OTClient-linux-x64.commit
+            otclient-linux-x64.debug.xz
+          if-no-files-found: error
+          retention-days: 14
+
+  # ---------------------------------------------------------------------------
+  # Linux x64, reserva: a receita do upstream sem tirar nem por (ubuntu-24.04,
+  # GCC 14, glibc 2.39). So vai para a release se LINUX_PUBLICA disser "ubuntu".
+  # ---------------------------------------------------------------------------
+  linux-ubuntu:
+    name: Linux x64 (ubuntu-24.04, reserva)
+    if: ${{ !contains(github.event.head_commit.message, '[so:') || contains(github.event.head_commit.message, '[so:linux]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      CC: gcc-14
+      CXX: g++-14
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Restaurar o motor ja compilado
+        id: motor
+        uses: actions/cache/restore@v4
+        with:
+          path: build/linux-release/bin/otclient
+          key: obliviat15-motor-linux-ubuntu2404-r${{ env.RECEITA }}-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**') }}
+
+      - name: Ferramentas e bibliotecas do sistema
+        if: steps.motor.outputs.cache-hit != 'true'
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            autoconf autoconf-archive automake gcc-14 g++-14 \
+            libgl1-mesa-dev libglu1-mesa-dev libltdl-dev libtool libtool-bin \
+            libx11-dev libxcursor-dev libxi-dev libxinerama-dev libxrandr-dev libxmu-dev \
+            linux-libc-dev make ninja-build perl pkg-config
+          ninja --version
+          cmake --version | head -1
+
+      - name: Restaurar as bibliotecas do vcpkg
+        if: steps.motor.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: vcpkg-bin
+          key: obliviat15-vcpkg-bin-linux-ubuntu2404-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: obliviat15-vcpkg-bin-linux-ubuntu2404-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**') }}-
+
+      - name: vcpkg
+        if: steps.motor.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          base="$(python3 -c "import json; print(json.load(open('vcpkg.json'))['builtin-baseline'])")"
+          git clone -q https://github.com/microsoft/vcpkg.git "$RUNNER_TEMP/vcpkg"
+          git -C "$RUNNER_TEMP/vcpkg" checkout -q "$base"
+          "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+
+      - name: Configure and Build
+        if: steps.motor.outputs.cache-hit != 'true'
+        run: |
+          set -eo pipefail
+          export VCPKG_ROOT="$RUNNER_TEMP/vcpkg"
+          mkdir -p "${GITHUB_WORKSPACE}/vcpkg-bin"
+          export VCPKG_BINARY_SOURCES="clear;files,${GITHUB_WORKSPACE}/vcpkg-bin,readwrite"
+          cmake --preset linux-release \
+            -DTOGGLE_BIN_FOLDER=ON \
+            -DOPTIONS_ENABLE_IPO=OFF \
+            -DOPTIONS_ENABLE_CCACHE=OFF \
+            -DOTCLIENT_BUILD_TESTS=OFF \
+            -DOpenGL_GL_PREFERENCE=LEGACY \
+            -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc"
+          cmake --build --preset linux-release --target otclient 2>&1 | tee build.log
+          ls -la build/linux-release/bin
+
+      - name: Guardar as bibliotecas do vcpkg
+        if: always() && steps.motor.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: vcpkg-bin
+          key: obliviat15-vcpkg-bin-linux-ubuntu2404-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Conferir o que o motor pede do sistema
+        run: |
+          set -euo pipefail
+          B=build/linux-release/bin/otclient
+          file "$B"
+          ls -la "$B"
+          echo "--- bibliotecas (NEEDED)"
+          readelf -d "$B" | grep NEEDED
+          glibc="$(objdump -T "$B" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)"
+          glibcxx="$( { objdump -T "$B" | grep -o 'GLIBCXX_[0-9.]*' | sed 's/GLIBCXX_//' | sort -uV | tail -1; } || true )"
+          echo "GLIBC_MAIS_NOVA=$glibc GLIBCXX_MAIS_NOVA=${glibcxx:-nenhuma}"
+          echo "--- bibliotecas abertas em tempo de execucao (dlopen)"
+          strings "$B" | grep -E '^lib(asound|pulse|pipewire|jack|GL|EGL|X11|Xcursor|Xi|Xrandr|Xinerama)[-.0-9a-z]*\.so' | sort -u || true
+
+      - name: Guardar o motor compilado
+        if: steps.motor.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/linux-release/bin/otclient
+          key: obliviat15-motor-linux-ubuntu2404-r${{ env.RECEITA }}-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', 'vcpkg-configuration.json', 'overlay-ports/**') }}
+
+      - name: Empacotar
+        run: |
+          set -euo pipefail
+          mkdir -p pacote
+          cp build/linux-release/bin/otclient pacote/otclient
+          objcopy --only-keep-debug pacote/otclient otclient-linux-x64.debug
+          strip --strip-unneeded pacote/otclient
+          objcopy --add-gnu-debuglink=otclient-linux-x64.debug pacote/otclient
+          chmod 755 pacote/otclient
+          tar -C pacote -czf OTClient-linux-x64.tar.gz otclient
+          echo "$(sha256sum OTClient-linux-x64.tar.gz | cut -d' ' -f1)  OTClient-linux-x64.tar.gz" | tee OTClient-linux-x64.tar.gz.sha256
+          echo "${GITHUB_SHA}" > OTClient-linux-x64.commit
+          xz -T0 -6 otclient-linux-x64.debug
+          ls -la pacote OTClient-linux-x64.tar.gz otclient-linux-x64.debug.xz
+
+      - name: Upload (artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: motor-15-linux-ubuntu
+          path: |
+            OTClient-linux-x64.tar.gz
+            OTClient-linux-x64.tar.gz.sha256
+            OTClient-linux-x64.commit
+            otclient-linux-x64.debug.xz
+          if-no-files-found: error
+          retention-days: 14
+
+  # ---------------------------------------------------------------------------
+  # Sonda do Linux portavel: o binario aberto de verdade em tres distros, com um
+  # X virtual (Xvfb) e o OpenGL por software do Mesa, usando o conteudo de
+  # fabrica do OTClient deste branch. Vivo depois de 40 s = passou.
+  # ---------------------------------------------------------------------------
+  linux-sonda:
+    name: Sonda Linux (${{ matrix.nome }})
+    needs: linux
+    runs-on: ubuntu-24.04
+    container:
+      image: ${{ matrix.imagem }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - nome: almalinux-8
+            imagem: almalinux:8
+          - nome: ubuntu-22.04
+            imagem: ubuntu:22.04
+          - nome: ubuntu-24.04
+            imagem: ubuntu:24.04
+
+    steps:
+      - name: X virtual, Mesa e as bibliotecas de quem joga
+        run: |
+          set -eux
+          if command -v dnf >/dev/null; then
+            dnf install -y xorg-x11-server-Xvfb mesa-dri-drivers mesa-libGL libX11 alsa-lib tar gzip findutils procps-ng
+          else
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update
+            apt-get install -y --no-install-recommends xvfb libgl1 libgl1-mesa-dri libglx-mesa0 libx11-6 ca-certificates tar gzip procps
+            apt-get install -y --no-install-recommends libasound2 || apt-get install -y --no-install-recommends libasound2t64
+          fi
+          ldd --version | head -1
+
+      - name: Checkout (o conteudo de fabrica do OTClient)
+        uses: actions/checkout@v6
+
+      - name: Baixar o motor
+        uses: actions/download-artifact@v4
+        with:
+          name: motor-15-linux-portavel
+          path: motor
+
+      - name: Abrir por 40 s
+        run: |
+          set -u
+          tar -xzf motor/OTClient-linux-x64.tar.gz
+          ls -la otclient
+          echo "--- ldd"
+          ldd ./otclient || true
+          if ldd ./otclient | grep -q 'not found'; then echo "FALTA_BIBLIOTECA"; exit 1; fi
+          mkdir -p sonda
+          Xvfb :99 -screen 0 1280x800x24 -fbdir "$PWD/sonda" > sonda/xvfb.log 2>&1 &
+          sleep 3
+          export DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 HOME="$PWD/casa"
+          mkdir -p "$HOME"
+          ./otclient > sonda/stdout.log 2>&1 &
+          PID=$!
+          sleep 40
+          cp sonda/Xvfb_screen0 sonda/tela.xwd 2>/dev/null || true
+          vivo=0
+          if kill -0 $PID 2>/dev/null; then
+            vivo=1
+            echo "VIVO depois de 40 s" | tee sonda/estado.txt
+            kill $PID || true
+            sleep 3
+            kill -9 $PID 2>/dev/null || true
+          else
+            codigo=0
+            wait $PID || codigo=$?
+            echo "MORREU antes de 40 s, codigo $codigo" | tee sonda/estado.txt
+          fi
+          rm -f sonda/Xvfb_screen0
+          find . -maxdepth 4 -name '*.log' -newer motor/OTClient-linux-x64.tar.gz -not -path './sonda/*' -exec cp {} sonda/ \; 2>/dev/null || true
+          echo "--- saida do motor"
+          tail -60 sonda/stdout.log || true
+          ls -la sonda
+          [ "$vivo" = "1" ] || exit 1
+
+      - name: Upload sonda
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sonda-linux-${{ matrix.nome }}
+          path: sonda/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # ---------------------------------------------------------------------------
+  # Publica o motor de Linux na release motor-15-linux (o gh nao existe dentro
+  # da imagem de build, por isso e um job a parte).
+  # ---------------------------------------------------------------------------
+  linux-publicar:
+    name: Publicar o motor de Linux
+    needs: [linux, linux-ubuntu]
+    if: ${{ always() && (needs.linux.result == 'success' || needs.linux-ubuntu.result == 'success') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Escolher o build
+        id: qual
+        env:
+          PORTAVEL: ${{ needs.linux.result }}
+          UBUNTU: ${{ needs.linux-ubuntu.result }}
+        run: |
+          set -euo pipefail
+          echo "portavel=$PORTAVEL ubuntu=$UBUNTU pedido=$LINUX_PUBLICA"
+          if [ "$LINUX_PUBLICA" = "portavel" ] && [ "$PORTAVEL" = "success" ]; then
+            echo "nome=motor-15-linux-portavel" >> "$GITHUB_OUTPUT"
+            echo "nota=glibc 2.28 ou mais nova" >> "$GITHUB_OUTPUT"
+          elif [ "$LINUX_PUBLICA" = "ubuntu" ] && [ "$UBUNTU" = "success" ]; then
+            echo "nome=motor-15-linux-ubuntu" >> "$GITHUB_OUTPUT"
+            echo "nota=glibc 2.39 ou mais nova (build de reserva)" >> "$GITHUB_OUTPUT"
+          else
+            echo "O build pedido ($LINUX_PUBLICA) nao saiu: nada publicado."
+            echo "nome=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Baixar o motor
+        if: steps.qual.outputs.nome != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.qual.outputs.nome }}
+
+      - name: Publicar (release motor-15-linux)
+        if: steps.qual.outputs.nome != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTA: ${{ steps.qual.outputs.nota }}
+        run: |
+          set -euo pipefail
+          sha256sum -c OTClient-linux-x64.tar.gz.sha256
+          if ! gh release view motor-15-linux --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create motor-15-linux --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
+              --title "Motor da 15 para Linux (x64)" \
+              --notes "OTClient da tag 4.2 (4955a3fa) compilado para Linux x64. Os arquivos sao trocados a cada build do branch obliviat-15."
+          fi
+          echo "$NOTA" > OTClient-linux-x64.requisito
+          gh release upload motor-15-linux --repo "$GITHUB_REPOSITORY" --clobber \
+            OTClient-linux-x64.tar.gz OTClient-linux-x64.tar.gz.sha256 OTClient-linux-x64.commit \
+            OTClient-linux-x64.requisito otclient-linux-x64.debug.xz
