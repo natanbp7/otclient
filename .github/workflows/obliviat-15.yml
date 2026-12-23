@@ -383,6 +383,10 @@ jobs:
     container:
       image: quay.io/pypa/manylinux_2_28_x86_64
     timeout-minutes: 180
+    # dentro de um container o padrao do Actions e "sh -e", nao o bash
+    defaults:
+      run:
+        shell: bash
     env:
       GLIBC_MAXIMA: '2.28'
 
@@ -390,9 +394,9 @@ jobs:
       - name: Ferramentas e bibliotecas do sistema
         run: |
           set -euxo pipefail
-          cat /etc/os-release | head -3
-          ldd --version | head -1
-          gcc --version | head -1
+          sed -n 1,3p /etc/os-release
+          ldd --version | sed -n 1p
+          gcc --version | sed -n 1p
           dnf install -y dnf-plugins-core
           dnf config-manager --set-enabled powertools || true
           dnf install -y --setopt=install_weak_deps=False \
@@ -409,7 +413,7 @@ jobs:
           ln -sf "$PY/python" /usr/local/bin/python3
           ln -sf "$PY/cmake" /usr/local/bin/cmake
           ln -sf "$PY/ninja" /usr/local/bin/ninja
-          cmake --version | head -1
+          cmake --version | sed -n 1p
           ninja --version
           git config --global --add safe.directory '*'
 
@@ -570,7 +574,7 @@ jobs:
             libx11-dev libxcursor-dev libxi-dev libxinerama-dev libxrandr-dev libxmu-dev \
             linux-libc-dev make ninja-build perl pkg-config
           ninja --version
-          cmake --version | head -1
+          cmake --version | sed -n 1p
 
       - name: Restaurar as bibliotecas do vcpkg
         if: steps.motor.outputs.cache-hit != 'true'
@@ -673,6 +677,9 @@ jobs:
     container:
       image: ${{ matrix.imagem }}
     timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
@@ -696,7 +703,7 @@ jobs:
             apt-get install -y --no-install-recommends xvfb libgl1 libgl1-mesa-dri libglx-mesa0 libx11-6 ca-certificates tar gzip procps
             apt-get install -y --no-install-recommends libasound2 || apt-get install -y --no-install-recommends libasound2t64
           fi
-          ldd --version | head -1
+          ldd --version | sed -n 1p
 
       - name: Checkout (o conteudo de fabrica do OTClient)
         uses: actions/checkout@v6
